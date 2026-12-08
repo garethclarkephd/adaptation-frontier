@@ -33,18 +33,20 @@ Permuting coordinates of continuous observations in Class C preserves axis-align
 marginals. If a continuous generator uses diagonal state matrices, coordinate permutation alone leaves factorized
 structure exposed.
 
-**Resolution (`AR-2`):** Require `ChannelProtocol` on continuous channels to apply a full seeded dense orthogonal
-rotation $Q \in O(d)$ combined with per-channel affine offset and scale, paired with a property test confirming
-invariance across resampled $(Q, \pi_{\mathcal{A}})$.
+**Resolution (`AR-2`):** Require `ChannelProtocol` on continuous channels to apply a Mezzadri-sign-normalized
+Haar-uniform orthogonal rotation $Q \in O(d)$ (`Q *= sign(diag(R))`) combined with per-channel affine offset and
+scale, paired with a property test confirming invariance across resampled $(Q, \pi_{\mathcal{A}})$ and across BLAS
+builds.
 
 ### Attack 1C: Dedicated viability channels pre-label what matters
 
 Delivering $v_t$ as a separate labelled argument pre-identifies survival-critical variables. An agent could hardcode
 special handling for `v_t` without ever discovering which observations track persistence.
 
-**Resolution (`AR-3`):** Retain explicit `v_t` as the standard interoceptive mode (analogous to biological internal
-sensors) and add a mandatory **masked-viability mode** in Subsystem 2 where `v_t` coordinates are multiplexed into
-unlabelled indices of `o_t` and only a scalar binary boundary-violation indicator is exposed.
+**Resolution (`AR-3`):** Add a mandatory **masked-viability mode** in Subsystem 2 that multiplexes `v_t` coordinates
+into `o_t` *before* applying $Q$ (Class C) or $\pi_{\mathcal{O}}$ (Classes D and R), strips `B` and `k` from
+`ChannelSpec`, and exposes only a 1-bit `in_bounds` scalar in the `v_t` slot. Primary `H1a` through `H5` claims must
+pass in masked-viability mode, while standard interoceptive mode remains a secondary diagnostic track.
 
 ## 3. AC-2 Audit: Prior Transparency
 
@@ -53,10 +55,12 @@ unlabelled indices of `o_t` and only a scalar binary boundary-violation indicato
 Excluding full Python ML packages from prior bits $P$ lets a transformer import prebuilt attention blocks or
 optimizers at zero bit cost, while a custom symbolic or predictive-coding implementation pays full source bits.
 
-**Resolution (`AR-4`):** Restrict the excluded shared runtime tier strictly to low-level numerical array primitives
-(array allocation, elementwise arithmetic, matrix multiplication, FFT, and seeded RNG). High-level architectural
-layers (`torch.nn.Transformer`, external SAT/SMT solvers, prebuilt RL algorithms, and domain libraries) must be
-bundled inside $S_0$ or add their compressed module size to $P$.
+**Resolution (`AR-4`):** Enforce both static AST inspection and runtime `sys.meta_path` whitelisting with stripped
+`__builtins__` (`exec`, `eval`, `compile`, `__import__` removed) and approved primitive facades. The free runtime
+whitelist covers strictly elementary array allocation, elementwise arithmetic, matrix multiplication, FFT, and seeded
+RNG. Automatic differentiation (`torch.autograd`), high-level `linalg` solvers (`solve`, `svd`, `eigh`, `qr`), and
+architectural modules (`torch.nn.Transformer`, external SAT/SMT solvers, prebuilt RL libraries) must be bundled
+inside canonical archive $S_0$ (storing normalized Python ASTs and weight buffers) and billed into $P$.
 
 ### Attack 2B: Self-declared pretraining provenance is unenforceable on external weights
 
@@ -74,7 +78,8 @@ continuous channels contain fewer than 12 bits of signal above noise.
 
 **Resolution (`AR-6`):** Encode all channel observations at declared fixed precision $b_{\text{ch}}$ (16-bit
 quantized scalars for Class C; $\lceil \log_2 |\mathcal{O}| \rceil$ bits per symbol for Classes D and R) and record
-both raw channel bits $E_{\text{raw}}$ and lossless zstd-compressed stream bits $E_{\text{zstd}}$ in `ResourceLedger`.
+both raw channel bits $E_{\text{raw}}$ and single-threaded zstd (level 3) compressed stream bits $E_{\text{zstd}}$ in
+`ledger.jsonl`, gated strictly to $t \ge W - 1$ ($W = 50$) with `E_post_shift` logged for $\lambda > 0$.
 
 ## 4. AC-3 Audit: Cross-Paradigm Generator Balance
 
@@ -93,10 +98,13 @@ typed graph rewrites in Class R).
 Passing `oracle >= 0.90` and `random, memoryless <= 0.25` still admits trivial reactive worlds solvable by a single-step
 tabular lookup with zero structural induction.
 
-**Resolution (`AR-8`):** Extend the automated solvability gate with a third baseline floor: an online 1-step Markov
-reactive learner must score $G_{\text{via}} \le 0.40$ on medium and high $L_g$ tiers. Also define paired surprise
-matching in `SelfModelProbe` strictly through the law-oracle's one-step predictive log-loss jump
-$\Delta \mathcal{L}_{\text{oracle}}$ over the 10 ticks after fault onset, matched within $\pm 10\%$.
+**Resolution (`AR-8`):** Extend the automated solvability gate (running through `ChannelProtocol` with
+`max_attempts = 500`) with a third baseline floor: an online 1-step Markov reactive learner (tabular for Classes D
+and R; online ridge/kNN 1-step regression for Class C) must score $G_{\text{via}} \le 0.40$ on medium and high $L_g$
+tiers, while logging per-tier acceptance rates across all tiers. Separate compute throttling into an unmatched
+compute-stress probe (`M_throttle`), and match paired external world shifts to boundary faults using the pre-fault
+`LawOracle` policy's 10-tick $\epsilon$-smoothed ($\epsilon = 10^{-4}$) log-loss jump $\Delta \mathcal{L}_{\text{oracle}}$
+within $\pm 10\%$ for Class C and $\pm 25\%$ for discrete Classes D and R, recording the achieved `surprise_ratio`.
 
 ## 5. AC-4 Audit: Falsifiability of Architectural Claims
 
@@ -106,21 +114,22 @@ Comparing sophisticated Level B or Level C algorithms against an under-tuned, st
 confirm H1 through H5 without testing modern transformer capabilities.
 
 **Resolution:** Level A in Subsystem 3 must include both an offline-trained causal decoder with in-context adaptation
-(`A1`) and an online test-time-adapted variant (`A2`), tuned on dedicated calibration seeds strictly disjoint from
-held-out evaluation seeds.
+(`A1`, $P_{\text{train}} > 0$) and an online test-time-adapted variant (`A2`, $P_{\text{train}} = 0$), tuned on
+dedicated calibration seeds strictly disjoint from held-out evaluation seeds.
 
 ### Attack 4B: Qualitative wording in H1 through H5 allows post-hoc goal shifting
 
 Phrases such as "substantially higher $E$" lack numeric refutation bounds. Before Subsystem 3 evaluation seeds run,
 each hypothesis binds to a pre-registered quantitative threshold across at least two of the three world classes (with
-95% bootstrap confidence intervals over seeds):
+95% bootstrap confidence intervals over seed medians):
 
-| Hypothesis | Support Threshold (relative to best Level A control) | Refutation Condition |
+| Hypothesis | Support Threshold (relative to Level A control) | Refutation Condition |
 | --- | --- | --- |
-| H1 (Low-$E$ induction) | Median $E$ at least $2\times$ lower at matched or lower $(P, P_{\text{train}}, C)$ | Best Level A variant within $2\times$ of median $E$ |
-| H2 (Adaptive $C$) | Strict $(G_{\text{via}}, \text{op\_count})$ Pareto dominance across low and high $L_g$ | Fixed-depth Level A stays Pareto-undominated across both tiers |
-| H3 (Continual state) | $\ge 0.15$ higher $G_{\text{via}}$ at $T \ge 4 W_{\text{ctx}}$ or $\ge 5\times$ lower `op_count` | Windowed or linear-attention Level A matches both metrics |
-| H4 (Low-$P$ composition) | At most $0.5\times$ degradation in Class R `G_ood_slope` at matched $P$ | Parameter-matched Level A matches Class R `G_ood_slope` |
+| H1a (Online $P_{\text{train}} = 0$) | Median `E_post_shift` $\ge 2\times$ lower than `A2` at $\le (P, \text{array\_flops}, \text{py\_ops})$ | `A2` stays within $2\times$ median `E_post_shift` at matched $(P, C)$ |
+| H1b (Pretrained $P_{\text{train}} > 0$) | `A1` fails to dominate online Level B/C on $(P_{\text{train}}, E_{\text{post\_shift}})$ frontier | `A1` achieves lower total $(P_{\text{train}} + E_{\text{post\_shift}})$ bits at matched $G_{\text{via}}$ |
+| H2 (Adaptive $C$) | Strict `(G_via, array_flops + py_ops)` Pareto dominance across low and high $L_g$ | Fixed-depth Level A stays Pareto-undominated across both tiers |
+| H3 (Continual state) | $\ge 0.15$ higher $G_{\text{via}}$ at $T \ge 4 W_{\text{ctx}}$ or $\ge 5\times$ lower compute | Windowed or linear-attention Level A matches both metrics |
+| H4 (Low-$P$ composition) | At least $1.5\times$ higher Class R `G_ood_ret` (or $\le 0.5\times$ drop) at matched $P$ | Parameter-matched Level A matches Class R `G_ood_ret` |
 | H5 (Self-world boundary) | $\ge 0.15$ higher $M_{\text{attr}}$ on paired boundary-vs-world fault seeds | Joint-sequence Level A matches $M_{\text{attr}}$ within $0.15$ |
 
 ## 6. Binding Requirements Summary for Subsystem 2
@@ -128,10 +137,10 @@ each hypothesis binds to a pre-registered quantitative threshold across at least
 | ID | Audit Check | Mandatory Subsystem 2 Deliverable | Automated Verification Gate |
 | --- | --- | --- | --- |
 | `AR-1` | AC-1 | Synchronous-tick declaration plus lag $\Delta t \ge 1$ in Class C | Class C lag unit test and report schema field |
-| `AR-2` | AC-1 | Dense orthogonal rotation $Q \in O(d)$ plus affine transform on continuous channels | Property test checking invariance across resampled $Q$ |
-| `AR-3` | AC-1 | Masked-viability mode multiplexing `v_t` into `o_t` | Masked-channel test confirming oracle solvability and no leaked index |
-| `AR-4` | AC-2 | Shared runtime whitelist limited to low-level tensor/array ops | AST import guard failing undeclared high-level modules outside $S_0$ |
-| `AR-5` | AC-2 | Manifest schema binding `train_bits`, `train_flops`, and SHA-256 weight hash | Manifest verifier rejecting mismatched digests or missing fields |
-| `AR-6` | AC-2 | Fixed channel precision $b_{\text{ch}}$ plus dual $(E_{\text{raw}}, E_{\text{zstd}})$ logging | Deterministic bit-count accounting test across Classes D, C, and R |
-| `AR-7` | AC-3 | Strict module boundary separating world generators from agent DSLs | Import-boundary test blocking `agents/` from importing `testbed/worlds/` |
-| `AR-8` | AC-3 | 1-step Markov baseline gate ($\le 0.40$) plus $\pm 10\%$ $\Delta \mathcal{L}_{\text{oracle}}$ fault matching | Generator acceptance test and paired-fault surprise tolerance test |
+| `AR-2` | AC-1 | Mezzadri-normalized orthogonal rotation $Q \in O(d)$ plus affine transform | Property test checking Haar orthogonality and invariance across $Q$ |
+| `AR-3` | AC-1 | Masked-viability mode (primary for `H1a`–`H5`) multiplexing `v_t` before $Q$/$\pi_{\mathcal{O}}$ | Masked-channel test confirming oracle solvability and stripped $B, k$ |
+| `AR-4` | AC-2 | AST + runtime `sys.meta_path` guard; autograd and `linalg` solvers billed inside $P$ | Import-bypass test blocking `importlib`, `exec`, `torch.autograd`, `linalg`, `torch.nn` |
+| `AR-5` | AC-2 | External `manifest.json` binding `train_bits`, `train_flops`, and $S_0$ SHA-256 | Manifest verifier rejecting mismatched digests or missing fields |
+| `AR-6` | AC-2 | Fixed precision $b_{\text{ch}}$, pinned zstd, $t \ge W - 1$ gating, `E_post_shift` | Deterministic bit-count and convergence test across Classes D, C, and R |
+| `AR-7` | AC-3 | Strict module boundary separating `testbed/worlds/` from `agents/` | AST + runtime import-boundary test blocking cross-imports |
+| `AR-8` | AC-3 | Channel-wrapped Markov floor ($\le 0.40$), `max_attempts`, $\epsilon$-smoothed $\Delta \mathcal{L}_{\text{oracle}}$ | Gate acceptance test, Class C ridge/kNN floor test, paired-fault test |
