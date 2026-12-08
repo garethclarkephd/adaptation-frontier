@@ -1,0 +1,53 @@
+{
+  "seed": 20261206,
+  "classes": ["D", "C", "R"],
+  "tiers": ["low", "medium", "high"],
+  "seeds_per_slot": 1,
+  "include_class_r_disembodied": true,
+  "modes": [
+    {
+      "name": "masked_primary",
+      "masked_viability": true,
+      "primary": true,
+      "tiers": ["low", "medium", "high"]
+    },
+    {
+      "name": "standard_diagnostic",
+      "masked_viability": false,
+      "primary": false,
+      "classes": ["D"],
+      "tiers": ["low"]
+    }
+  ],
+  "horizon": 220,
+  "window": 50,
+  "lam": 0.10,
+  "max_gate_attempts": 500,
+  "agents": ["ref_random", "ref_markov_1step"],
+  "budgets": {
+    "max_array_flops": 500000,
+    "max_py_ops": 50000,
+    "max_state_bits": 4000000,
+    "init_max_array_flops": 500000,
+    "init_max_py_ops": 50000,
+    "init_max_state_bits": 16000000,
+    "step_timeout_s": 5.0,
+    "memory_budget_bytes": 67108864
+  },
+  "run_probes": true,
+  "probes": {
+    "fault_type": "actuator_perm",
+    "fault_type_by_class": {
+      "D": "actuator_perm",
+      "C": "sensor_noise",
+      "R": "action_latency"
+    },
+    "t_fault": 65,
+    "calibration_ticks": 10,
+    "n_rand_trials": 4,
+    "throttle_factor": 0.25,
+    "classes": ["D", "C", "R"],
+    "tiers": ["low"],
+    "agents": ["ref_markov_1step"]
+  }
+}

@@ -11,10 +11,10 @@ This audit challenges `docs/specs/2026-12-06-universal-intelligence-test-design.
 before any Subsystem 2 testbed code is planned or written. Each section attempts to break the specification by
 identifying hidden modality assumptions, resource-accounting loopholes, generator biases, or strawman comparisons.
 
-Current paper-stage verdict: **CONDITIONAL PASS**. Eleven concrete loopholes surfaced across AC-1 through AC-4. None
-invalidates the core architecture, and all eleven close via eight binding requirements (`AR-1` through `AR-8`)
-incorporated into the Subsystem 2 implementation plan. Final `PASS` status requires automated test verification of
-`AR-1` through `AR-8` in Subsystem 2.
+Current verdict: **PASS**. Eleven loopholes surfaced during the paper-stage audit across AC-1 through AC-4, closing
+into eight binding requirements (`AR-1` through `AR-8`) plus nine second-pass refinements (`R1` through `R9`). All
+eight requirements are now implemented in Subsystem 2 (`testbed/`) and verified end-to-end by `py -m pytest -q`
+(30 passed) and byte-identical `py -m testbed.cli --config configs/smoke.json` replays.
 
 ## 2. AC-1 Audit: Modality Neutrality
 

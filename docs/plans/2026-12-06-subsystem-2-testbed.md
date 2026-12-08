@@ -34,12 +34,12 @@ UTF-8 `.py` via `ast.unparse` under Python 3.14 into a sorted zero-mtime tar unp
 non-converged `E`/`E_post_shift` and $\lambda = 0$ `T_rec`), `TelemetryRecord` (`telemetry.jsonl`), `ParetoPoint`,
 and `SynchronousTickMetadata` (`AR-1`). Build `testbed/rng.py:SeedStream` for reproducible substreams.
 
-- [ ] Write failing test `tests/test_types_and_rng.py::test_seed_stream_determinism_and_schema_roundtrip` asserting
+- [x] Write failing test `tests/test_types_and_rng.py::test_seed_stream_determinism_and_schema_roundtrip` asserting
   identical substreams across runs, canonical CBOR + stdlib `compression.zstd` (`level=3`) $L_g$ encoding,
   `S0Archive.pack()` comment-stripped executable `.py` determinism and SHA-256 identity, and strict `allow_nan=False`
   JSON round-trips for `RunRecord` and `TelemetryRecord`.
-- [ ] Implement `pyproject.toml`, `testbed/__init__.py`, `testbed/cbor.py`, `testbed/types.py`, and `testbed/rng.py`.
-- [ ] Run `py -m pytest tests/test_types_and_rng.py -q` and confirm all tests pass.
+- [x] Implement `pyproject.toml`, `testbed/__init__.py`, `testbed/cbor.py`, `testbed/types.py`, and `testbed/rng.py`.
+- [x] Run `py -m pytest tests/test_types_and_rng.py -q` and confirm all tests pass.
 
 ---
 
@@ -60,12 +60,12 @@ on continuous Class C, affine-normalize `o_t` and `v_t` *before* applying $Q \in
 preserves `v_t`; across all classes strip `B` and `k` from `ChannelSpec` and pass only a 1-bit `in_bounds` scalar in
 the `v_t` slot (counting $+1$ raw bit per tick in `E`).
 
-- [ ] Write failing test `tests/test_channel.py::test_orthogonal_rotation_bijection_and_masked_viability` asserting
+- [x] Write failing test `tests/test_channel.py::test_orthogonal_rotation_bijection_and_masked_viability` asserting
   exact discrete inverse recovery, Haar orthogonality $Q^T Q = I$ within $10^{-10}$ with positive `diag(R)`, fixed
   precision $b_{\text{ch}}$, discrete $\sigma_{\text{pos}}$ + $\pi_{\mathcal{O}}$ masking, continuous pre-$Q$
   affine normalization on `d + k` dims, and stripped `B`/`k` with 1-bit `in_bounds`.
-- [ ] Implement `testbed/channel.py:ChannelProtocol` and `testbed/channel.py:ChannelCodec`.
-- [ ] Run `py -m pytest tests/test_channel.py -q` and confirm all tests pass.
+- [x] Implement `testbed/channel.py:ChannelProtocol` and `testbed/channel.py:ChannelCodec`.
+- [x] Run `py -m pytest tests/test_channel.py -q` and confirm all tests pass.
 
 ---
 
@@ -83,11 +83,11 @@ shift scheduling enforcing minimum spacing $\ge 2W$ with zero shifts in the fina
 circuits across low, medium, and high $L_g$ tiers (pinned CBOR + zstd bits), with $\lambda$-triggered transition
 shifts and `interval` viability bounds $B$.
 
-- [ ] Write failing test `tests/test_class_d.py::test_class_d_determinism_regime_shift_and_oracle` asserting identical
+- [x] Write failing test `tests/test_class_d.py::test_class_d_determinism_regime_shift_and_oracle` asserting identical
   trajectories per seed, strictly increasing CBOR-zstd $L_g$ across tiers, minimum $2W$ shift spacing with quiet final
   $2W$ tail, finite $\epsilon$-smoothed oracle log-loss, outside-$B$ starts, and $G_{\text{via}} \ge 0.90$ for `LawOracle`.
-- [ ] Implement `testbed/worlds/base.py` and `testbed/worlds/class_d.py`.
-- [ ] Run `py -m pytest tests/test_class_d.py -q` and confirm all tests pass.
+- [x] Implement `testbed/worlds/base.py` and `testbed/worlds/class_d.py`.
+- [x] Run `py -m pytest tests/test_class_d.py -q` and confirm all tests pass.
 
 ---
 
@@ -103,11 +103,11 @@ inertia, Gaussian noise, mandatory observation-to-action lag $\Delta t \ge 1$ (`
 outside $B$, $\lambda$-triggered dynamics shifts obeying $2W$ spacing, and `CanonicalWorldAST` serialization. Provide
 a stabilizing `LawOracle` controller and exact raw $d$-dim Gaussian `one_step_log_loss()`.
 
-- [ ] Write failing test `tests/test_class_c.py::test_class_c_lag_viability_and_oracle` asserting nonzero lag response
+- [x] Write failing test `tests/test_class_c.py::test_class_c_lag_viability_and_oracle` asserting nonzero lag response
   ($\Delta t \ge 1$), non-diagonal coupling matrices, bounded trajectories under `LawOracle` ($G_{\text{via}} \ge 0.90$),
   outside-$B$ starts, and divergence under zero control.
-- [ ] Implement `testbed/worlds/class_c.py`.
-- [ ] Run `py -m pytest tests/test_class_c.py -q` and confirm all tests pass.
+- [x] Implement `testbed/worlds/class_c.py`.
+- [x] Run `py -m pytest tests/test_class_c.py -q` and confirm all tests pass.
 
 ---
 
@@ -125,11 +125,11 @@ $B = [0.75, 1.0]$, formulated as discrete target-action classification where `v_
 $W = 20$ ticks under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$), plus `LawOracle` and $\epsilon$-smoothed
 `one_step_log_loss()`.
 
-- [ ] Write failing test `tests/test_class_r.py::test_class_r_composition_tiers_and_oracle` asserting disjoint composed
+- [x] Write failing test `tests/test_class_r.py::test_class_r_composition_tiers_and_oracle` asserting disjoint composed
   rule signatures between calibration and held-out tiers, `lower_floor` $d_B = 1.0$ at 100% accuracy in $k = 1$ mode,
   and $G_{\text{via}} \ge 0.90$ for `LawOracle`.
-- [ ] Implement `testbed/worlds/class_r.py`.
-- [ ] Run `py -m pytest tests/test_class_r.py -q` and confirm all tests pass.
+- [x] Implement `testbed/worlds/class_r.py`.
+- [x] Run `py -m pytest tests/test_class_r.py -q` and confirm all tests pass.
 
 ---
 
@@ -147,11 +147,11 @@ over a 64-candidate Sobol/grid search for Class C), and `MarkovOneStepBaseline` 
 1-step regression for Class C). Reject instances unless `oracle >= 0.90`, `random <= 0.25`, `static <= 0.25`, and
 `markov_1step <= 0.40` on medium and high tiers; log rejection codes and per-tier acceptance rates across all tiers.
 
-- [ ] Write failing test `tests/test_solvability_gate.py::test_gate_accepts_nontrivial_and_rejects_trivial_worlds`
+- [x] Write failing test `tests/test_solvability_gate.py::test_gate_accepts_nontrivial_and_rejects_trivial_worlds`
   asserting acceptance of valid channel-wrapped worlds across all three classes (standard and masked modes), rejection
   of 1-step Markov-solvable and quantization-broken fixtures, and clean termination at `max_attempts`.
-- [ ] Implement `testbed/gate.py`.
-- [ ] Run `py -m pytest tests/test_solvability_gate.py -q` and confirm all tests pass.
+- [x] Implement `testbed/gate.py`.
+- [x] Run `py -m pytest tests/test_solvability_gate.py -q` and confirm all tests pass.
 
 ---
 
@@ -174,12 +174,12 @@ grid $\mathcal{F}$ with uniform prior using `LawOracle` Bayesian information gai
 $b = \max(\text{IG}_{\text{unpert}}, \text{IG}_{\text{rand}})$ (skipping $H(F) - b < 0.05$ slots), logging optional
 `report_uncertainty` Brier/ECE as `U_ece`.
 
-- [ ] Write failing test `tests/test_self_model_probe.py::test_surprise_matched_paired_faults_and_attribution`
+- [x] Write failing test `tests/test_self_model_probe.py::test_surprise_matched_paired_faults_and_attribution`
   asserting finite raw-$d$ $\Delta \mathcal{L}_{\text{oracle}}$ within tolerance bands, `M_attr` failing
   external-fragile agents and rewarding boundary-aware + reversion-retaining policies, `M_cal == 0.0` for random action
   noise, and separate `M_throttle` reporting.
-- [ ] Implement `testbed/probes.py`.
-- [ ] Run `py -m pytest tests/test_self_model_probe.py -q` and confirm all tests pass.
+- [x] Implement `testbed/probes.py`.
+- [x] Run `py -m pytest tests/test_self_model_probe.py -q` and confirm all tests pass.
 
 ---
 
@@ -207,13 +207,13 @@ assigning a 64-bit Win32 Job Object (`baseline_commit_headroom + budget_bytes` a
 `subprocess.`, `os.system`, `os.startfile`, `ctypes.dlopen`, `winreg.`, post-init `open`), pinning
 `PYTHONHASHSEED=0` and single-threaded BLAS env vars, and ending the episode with worst-case remaining ticks on kill.
 
-- [ ] Write failing test `tests/test_ledger_and_sandbox.py::test_prior_hash_import_guard_dual_experience_and_watchdogs`
+- [x] Write failing test `tests/test_ledger_and_sandbox.py::test_prior_hash_import_guard_dual_experience_and_watchdogs`
   asserting subprocess-isolated sandbox enforcement (blocking `numpy.linalg.solve`, `importlib`, `exec`, `socket`,
   `open`, `torch.autograd`, `torch.nn`, `testbed.worlds`), `MeteredArrayProxy` ufunc + `np.fft`/`np.dot` metering,
   `<S0:...>`-scoped `py_ops`, non-triple-counted `peak_state_bits`, zero-floored `T_rec` + `null` serialization, and
   Win32 Job Object + watchdog episode termination.
-- [ ] Implement `testbed/ledger.py`, `testbed/metering.py`, and `testbed/sandbox.py`.
-- [ ] Run `py -m pytest tests/test_ledger_and_sandbox.py -q` and confirm all tests pass.
+- [x] Implement `testbed/ledger.py`, `testbed/metering.py`, and `testbed/sandbox.py`.
+- [x] Run `py -m pytest tests/test_ledger_and_sandbox.py -q` and confirm all tests pass.
 
 ---
 
@@ -231,11 +231,11 @@ under `SelfModelProbe` and `ComputeStressProbe`, and emit strict RFC 8259 determ
 `pareto.json` (median-over-seeds 5D projections keeping `array_flops` and `py_ops` separate) alongside
 non-deterministic `telemetry.jsonl` (`wall_ms`, OS RSS) and `SynchronousTickMetadata`.
 
-- [ ] Write failing integration test `tests/test_e2e_audit_gates.py::test_e2e_config_to_pareto_ledger_and_audit_gates`
+- [x] Write failing integration test `tests/test_e2e_audit_gates.py::test_e2e_config_to_pareto_ledger_and_audit_gates`
   invoking `testbed/cli.py:run_suite` twice on `configs/smoke.json` and asserting end-to-end compliance with `AR-1`
   through `AR-8`, byte-identical `ledger.jsonl` and `pareto.json` across both runs, and separate `telemetry.jsonl`.
-- [ ] Implement `testbed/reference_agents.py`, `testbed/cli.py`, and `configs/smoke.json`.
-- [ ] Run `py -m pytest -q` and `py -m testbed.cli --config configs/smoke.json --out runs/smoke`, confirming zero
+- [x] Implement `testbed/reference_agents.py`, `testbed/cli.py`, and `configs/smoke.json`.
+- [x] Run `py -m pytest -q` and `py -m testbed.cli --config configs/smoke.json --out runs/smoke`, confirming zero
   test failures and clean audit pass output.
 
 ---
