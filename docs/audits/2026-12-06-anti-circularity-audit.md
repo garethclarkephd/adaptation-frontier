@@ -43,10 +43,13 @@ builds.
 Delivering $v_t$ as a separate labelled argument pre-identifies survival-critical variables. An agent could hardcode
 special handling for `v_t` without ever discovering which observations track persistence.
 
-**Resolution (`AR-3`):** Add a mandatory **masked-viability mode** in Subsystem 2 that multiplexes `v_t` coordinates
-into `o_t` *before* applying $Q$ (Class C) or $\pi_{\mathcal{O}}$ (Classes D and R), strips `B` and `k` from
-`ChannelSpec`, and exposes only a 1-bit `in_bounds` scalar in the `v_t` slot. Primary `H1a` through `H5` claims must
-pass in masked-viability mode, while standard interoceptive mode remains a secondary diagnostic track.
+**Resolution (`AR-3`):** Add a mandatory **masked-viability mode** in Subsystem 2 that: on discrete Classes D and R,
+quantizes each $v_{t,j}$ into $\mathcal{O}$-symbols, appends to `o_t`, and applies both a seeded position permutation
+$\sigma_{\text{pos}}$ and symbol bijection $\pi_{\mathcal{O}}$; on continuous Class C, affine-normalizes `o_t` and
+`v_t` *before* applying $Q \in O(d + k)$ so 16-bit quantization preserves `v_t` resolution. Across all classes,
+strip `B` and `k` from `ChannelSpec` and expose only a 1-bit `in_bounds` scalar in the `v_t` slot (adding 1 raw bit
+per tick to $E$). Primary `H1a` through `H5` claims must pass in masked-viability mode, while standard interoceptive
+mode remains a secondary diagnostic track.
 
 ## 3. AC-2 Audit: Prior Transparency
 
@@ -56,11 +59,14 @@ Excluding full Python ML packages from prior bits $P$ lets a transformer import 
 optimizers at zero bit cost, while a custom symbolic or predictive-coding implementation pays full source bits.
 
 **Resolution (`AR-4`):** Enforce both static AST inspection and runtime `sys.meta_path` whitelisting with stripped
-`__builtins__` (`exec`, `eval`, `compile`, `__import__` removed) and approved primitive facades. The free runtime
-whitelist covers strictly elementary array allocation, elementwise arithmetic, matrix multiplication, FFT, and seeded
-RNG. Automatic differentiation (`torch.autograd`), high-level `linalg` solvers (`solve`, `svd`, `eigh`, `qr`), and
-architectural modules (`torch.nn.Transformer`, external SAT/SMT solvers, prebuilt RL libraries) must be bundled
-inside canonical archive $S_0$ (storing normalized Python ASTs and weight buffers) and billed into $P$.
+`__builtins__` (`exec`, `eval`, `compile`, `__import__` removed). Because `import numpy` loads `numpy.linalg`
+during package initialization, the worker pre-imports real `numpy`, installs a sanitized facade module at
+`sys.modules["numpy"]` (omitting `.linalg`), purges `numpy.*` from `sys.modules`, and then registers `sys.meta_path`.
+The free runtime facade covers strictly elementary array allocation, elementwise arithmetic, matrix multiplication,
+FFT, and seeded RNG. Automatic differentiation (`torch.autograd`), high-level `linalg` solvers (`solve`, `svd`,
+`eigh`, `qr`), and architectural modules (`torch.nn.Transformer`, external SAT/SMT solvers, prebuilt RL libraries)
+must be bundled inside canonical archive $S_0$ (packed by `S0Archive.pack()` into canonical executable UTF-8 `.py`
+via `ast.unparse` under Python 3.14 alongside weight buffers) and billed into $P$.
 
 ### Attack 2B: Self-declared pretraining provenance is unenforceable on external weights
 
@@ -127,8 +133,8 @@ each hypothesis binds to a pre-registered quantitative threshold across at least
 | --- | --- | --- |
 | H1a (Online $P_{\text{train}} = 0$) | Median `E_post_shift` $\ge 2\times$ lower than `A2` at $\le (P, \text{array\_flops}, \text{py\_ops})$ | `A2` stays within $2\times$ median `E_post_shift` at matched $(P, C)$ |
 | H1b (Pretrained $P_{\text{train}} > 0$) | `A1` fails to dominate online Level B/C on $(P_{\text{train}}, E_{\text{post\_shift}})$ frontier | `A1` achieves lower total $(P_{\text{train}} + E_{\text{post\_shift}})$ bits at matched $G_{\text{via}}$ |
-| H2 (Adaptive $C$) | Strict `(G_via, array_flops + py_ops)` Pareto dominance across low and high $L_g$ | Fixed-depth Level A stays Pareto-undominated across both tiers |
-| H3 (Continual state) | $\ge 0.15$ higher $G_{\text{via}}$ at $T \ge 4 W_{\text{ctx}}$ or $\ge 5\times$ lower compute | Windowed or linear-attention Level A matches both metrics |
+| H2 (Adaptive $C$) | Strict `(G_via, array_flops, py_ops)` Pareto dominance across low and high $L_g$ | Fixed-depth Level A stays Pareto-undominated across both tiers |
+| H3 (Continual state) | $\ge 0.15$ higher $G_{\text{via}}$ at $T \ge 4 W_{\text{ctx}}$ or $\ge 5\times$ lower `(array_flops, py_ops)` | Windowed or linear-attention Level A matches both metrics |
 | H4 (Low-$P$ composition) | At least $1.5\times$ higher Class R `G_ood_ret` (or $\le 0.5\times$ drop) at matched $P$ | Parameter-matched Level A matches Class R `G_ood_ret` |
 | H5 (Self-world boundary) | $\ge 0.15$ higher $M_{\text{attr}}$ on paired boundary-vs-world fault seeds | Joint-sequence Level A matches $M_{\text{attr}}$ within $0.15$ |
 
