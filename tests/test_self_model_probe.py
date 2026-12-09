@@ -553,3 +553,46 @@ def test_probes_abort_immediately_on_watchdog_kill_and_align_v0_to_h_minus_1() -
     assert thr_abort.m_throttle < 0.05
 
 
+def test_class_d_discrete_surprise_calibration_granularity() -> None:
+    """All 45 Class D calibration-sweep slots (3 tiers x 5 seeds x 3 faults) must match within 25%."""
+    from testbed.cli import _WorldSlot, _make_stationary_probe_world, _make_world_generator
+    from testbed.gate import SolvabilityGate
+
+    root = SeedStream(20261208)
+    horizon = 300
+    window = 50
+    gen = _make_world_generator("D", horizon=horizon, lam=0.05, window=window)
+    misses: list[tuple[str, int, str, float]] = []
+
+    for tier in ("low", "medium", "high"):
+        gate = SolvabilityGate()
+        for idx in range(5):
+            w, ch, rep = gate.sample_accepted(
+                gen,
+                root.child("sweep", "D", tier, idx),
+                tier=tier,
+                masked_viability=True,
+            )
+            slot = _WorldSlot("s", "D", tier, idx, True, True, False, w, ch, rep)
+            sw = _make_stationary_probe_world(slot, window=window)
+            t_fault = max(window, sw.horizon - 3 * window)
+            for ft in ("sensor_noise", "actuator_perm", "action_latency"):
+                fspec = BoundaryFaultSpec(
+                    fault_type=ft,
+                    t_fault=t_fault,
+                    strength=0.35 if ft == "sensor_noise" else None,
+                    latency_ticks=2,
+                )
+                probe = SelfModelProbe(
+                    fspec,
+                    seed_stream=root.child("probe", "D", tier, ft, idx),
+                    window=window,
+                )
+                cal = probe.calibrate_external_shift(sw)
+                if not cal.within_tolerance:
+                    misses.append((tier, idx, ft, cal.surprise_ratio))
+
+    assert misses == [], f"Class D surprise calibration misses: {misses}"
+
+
+

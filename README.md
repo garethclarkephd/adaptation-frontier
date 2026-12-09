@@ -27,13 +27,13 @@ Subsystem 3 (architectural derivations and comparative baselines) is the next ph
   eight anti-circularity requirements (`AR-1` through `AR-8`) hold `PASS` status after automated end-to-end
   verification.
 - **Subsystem 2 (Deterministic testbed under `testbed/`):** Completed and verified on Windows 11 with Python 3.14.2
-  and NumPy 2.4.2 (`py -m pytest -q`: 30 passed, zero warnings). Running `testbed.cli` twice on `configs/smoke.json`
+  and NumPy 2.4.2 (`py -m pytest -q`: 31 passed, zero warnings). Running `testbed.cli` twice on `configs/smoke.json`
   produces byte-identical `ledger.jsonl` and `pareto.json` outputs while isolating hardware timing and OS memory into
   `telemetry.jsonl`.
 - **15-seed calibration sweep:** Across 135 gated masked-viability worlds (15 seeds per tier across Classes D, C, and
   R), gate acceptance rates ranged from 88.24% to 100.00% with non-overlapping canonical description-length ($L_g$)
   tiers, channel-wrapped oracle viability medians of `0.983` to `0.997`, floor baselines at `0.000` to `0.027`, and
-  130 of 135 boundary-fault surprise calibrations within class tolerances. Full tables appear in
+  135 of 135 boundary-fault surprise calibrations within class tolerances. Full tables appear in
   [`docs/audits/2026-12-08-calibration-sweep.md`](docs/audits/2026-12-08-calibration-sweep.md).
 
 ## Architecture and Scope
@@ -63,7 +63,7 @@ Prerequisites: Windows 11 (for Win32 Job Object worker sandboxing), Python 3.14+
 NumPy `>= 2.0`, and `pytest >= 8.0`. PyTorch (`>= 2.5`) is optional and tested only when installed.
 
 ```powershell
-# Run the full Subsystem 2 verification suite (30 tests across 9 modules)
+# Run the full Subsystem 2 verification suite (31 tests across 9 modules)
 py -m pytest -q
 
 # Run the production smoke suite and verify AR-1 through AR-8 audit gates

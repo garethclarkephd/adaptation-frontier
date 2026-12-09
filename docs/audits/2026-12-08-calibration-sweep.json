@@ -140,7 +140,7 @@
       "world_class": "R"
     }
   },
-  "elapsed_s": 105.47,
+  "elapsed_s": 111.52,
   "horizon": 300,
   "lam": 0.05,
   "probe_seeds_per_tier": 5,
@@ -256,10 +256,10 @@
     "D/low/action_latency": {
       "evaluated": 5,
       "fault_type": "action_latency",
-      "pass_rate": 0.8,
-      "surprise_ratio_median": 1.0,
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0476,
       "tier": "low",
-      "within_tolerance": 4,
+      "within_tolerance": 5,
       "world_class": "D"
     },
     "D/low/actuator_perm": {
@@ -274,10 +274,10 @@
     "D/low/sensor_noise": {
       "evaluated": 5,
       "fault_type": "sensor_noise",
-      "pass_rate": 0.6,
-      "surprise_ratio_median": 0.9167,
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
       "tier": "low",
-      "within_tolerance": 3,
+      "within_tolerance": 5,
       "world_class": "D"
     },
     "D/medium/action_latency": {
@@ -301,10 +301,10 @@
     "D/medium/sensor_noise": {
       "evaluated": 5,
       "fault_type": "sensor_noise",
-      "pass_rate": 0.6,
-      "surprise_ratio_median": 1.25,
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
       "tier": "medium",
-      "within_tolerance": 3,
+      "within_tolerance": 5,
       "world_class": "D"
     },
     "R/high/action_latency": {
@@ -398,7 +398,7 @@
       "prior_bits": 14856,
       "py_ops": 125006,
       "terminated_by_watchdog": false,
-      "wall_ms": 920.52,
+      "wall_ms": 1018.97,
       "world_class": "C"
     },
     "ref_markov_1step/D/medium": {
@@ -408,7 +408,7 @@
       "prior_bits": 14856,
       "py_ops": 73630,
       "terminated_by_watchdog": false,
-      "wall_ms": 1404.68,
+      "wall_ms": 1544.02,
       "world_class": "D"
     },
     "ref_markov_1step/R/medium": {
@@ -418,7 +418,7 @@
       "prior_bits": 14856,
       "py_ops": 67005,
       "terminated_by_watchdog": false,
-      "wall_ms": 1521.33,
+      "wall_ms": 1611.99,
       "world_class": "R"
     },
     "ref_random/C/medium": {
@@ -428,7 +428,7 @@
       "prior_bits": 3736,
       "py_ops": 28830,
       "terminated_by_watchdog": false,
-      "wall_ms": 558.64,
+      "wall_ms": 701.6,
       "world_class": "C"
     },
     "ref_random/D/medium": {
@@ -438,7 +438,7 @@
       "prior_bits": 3736,
       "py_ops": 16530,
       "terminated_by_watchdog": false,
-      "wall_ms": 599.63,
+      "wall_ms": 596.65,
       "world_class": "D"
     },
     "ref_random/R/medium": {
@@ -448,7 +448,7 @@
       "prior_bits": 3736,
       "py_ops": 16530,
       "terminated_by_watchdog": false,
-      "wall_ms": 592.78,
+      "wall_ms": 626.74,
       "world_class": "R"
     }
   },

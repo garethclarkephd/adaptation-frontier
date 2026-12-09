@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -107,6 +108,7 @@ class _WorldLaws:
     external_shift_tick: int | None
     external_shift_intensity: float
     external_regimes: tuple[_RegimeTables, ...] | None
+    seed: int = 0
 
     def regime_at(self, tick: int) -> _RegimeTables:
         idx = bisect_right(self.shift_ticks, tick)
@@ -117,6 +119,32 @@ class _WorldLaws:
         ):
             return self.external_regimes[idx]
         return self.regimes[idx]
+
+
+def _det_ext_uniform(seed: int, shift_tick: int, tick: int, channel: int) -> float:
+    h = hashlib.blake2b(
+        f"{seed}:ext_obs:{shift_tick}:{tick}:{channel}".encode("ascii"),
+        digest_size=8,
+    ).digest()
+    return int.from_bytes(h, "big") / float(1 << 64)
+
+
+def _apply_ext_obs_shift(
+    obs: tuple[int, ...], laws: _WorldLaws, tick: int
+) -> tuple[int, ...]:
+    if (
+        laws.external_shift_tick is None
+        or laws.external_shift_intensity <= 0.0
+        or tick < laws.external_shift_tick
+    ):
+        return obs
+    alpha = laws.cfg.obs_alphabet_size
+    out = list(obs)
+    for j in range(laws.cfg.obs_dim):
+        if _det_ext_uniform(laws.seed, laws.external_shift_tick, tick, j) < laws.external_shift_intensity:
+            offset = 1 + ((tick + j) % (alpha - 1))
+            out[j] = (out[j] + offset) % alpha
+    return tuple(out)
 
 
 def _parse_discrete_action(raw_action: np.ndarray | int, act_alphabet_size: int) -> int:
@@ -287,6 +315,14 @@ def _remap_count(total: int, intensity: float) -> int:
     return min(total, max(1, round(intensity * total)))
 
 
+def _smooth_structural_count(total: int, intensity: float) -> int:
+    """Gradually remap chaotic FST/circuit entries above 0.55 without low-intensity cliffs."""
+    if intensity <= 0.55 or total <= 0:
+        return 0
+    scaled = (intensity - 0.55) / 0.45
+    return min(total, int(round(scaled * total)))
+
+
 def _apply_external_shift(
     reg: _RegimeTables,
     cfg: _TierConfig,
@@ -301,11 +337,11 @@ def _apply_external_shift(
     q_size = cfg.num_fst_states
     a_size = cfg.act_alphabet_size
 
-    # 1. FST next-state remapping
+    # 1. FST next-state remapping (smoothly ramped above 0.55 to avoid 10-tick jump cliffs)
     flat_next = [val for row in reg.fst_next for val in row]
     next_perm = rng.permutation(len(flat_next))
     next_deltas = rng.integers(1, q_size, size=len(flat_next))
-    for idx in next_perm[: _remap_count(len(flat_next), intensity)]:
+    for idx in next_perm[: _smooth_structural_count(len(flat_next), intensity)]:
         i = int(idx)
         flat_next[i] = (flat_next[i] + int(next_deltas[i])) % q_size
     fst_next = tuple(
@@ -316,7 +352,7 @@ def _apply_external_shift(
     flat_out = [val for row in reg.fst_out for val in row]
     out_perm = rng.permutation(len(flat_out))
     out_xor = rng.integers(1, 1 << cfg.num_circuit_bits, size=len(flat_out))
-    for idx in out_perm[: _remap_count(len(flat_out), intensity)]:
+    for idx in out_perm[: _smooth_structural_count(len(flat_out), intensity)]:
         i = int(idx)
         flat_out[i] ^= int(out_xor[i])
     fst_out = tuple(
@@ -327,19 +363,19 @@ def _apply_external_shift(
     lut_len = 1 << cfg.fan_in
     flat_luts = [val for row in reg.circuit_luts for val in row]
     lut_perm = rng.permutation(len(flat_luts))
-    for idx in lut_perm[: _remap_count(len(flat_luts), intensity)]:
+    for idx in lut_perm[: _smooth_structural_count(len(flat_luts), intensity)]:
         i = int(idx)
         flat_luts[i] ^= 1
     circuit_luts = tuple(
         tuple(flat_luts[g * lut_len : (g + 1) * lut_len]) for g in range(cfg.num_circuit_bits)
     )
 
-    # 4. Observation emission symbol remapping
+    # 4. Observation emission symbol remapping (gradual without forced cliff)
     num_vis = len(reg.emit_table)
     flat_emit = [sym for row in reg.emit_table for sym in row]
     emit_perm = rng.permutation(len(flat_emit))
     emit_deltas = rng.integers(1, cfg.obs_alphabet_size, size=len(flat_emit))
-    for idx in emit_perm[: _remap_count(len(flat_emit), intensity)]:
+    for idx in emit_perm[: _smooth_structural_count(len(flat_emit), intensity)]:
         i = int(idx)
         flat_emit[i] = (flat_emit[i] + int(emit_deltas[i])) % cfg.obs_alphabet_size
     emit_table = tuple(
@@ -413,7 +449,11 @@ class DiscreteAutomataOracle(LawOracle):
         q_next, b_next = _next_latent(
             self._laws.cfg, reg, world_snapshot.q, world_snapshot.circuit_bits, action
         )
-        pred_obs = _emit_observation(self._laws.cfg, reg, q_next, b_next)
+        pred_obs = _apply_ext_obs_shift(
+            _emit_observation(self._laws.cfg, reg, q_next, b_next),
+            self._laws,
+            world_snapshot.tick,
+        )
 
         p_match = (1.0 - eps) + eps / self._laws.cfg.obs_alphabet_size
         p_miss = eps / self._laws.cfg.obs_alphabet_size
@@ -574,7 +614,14 @@ class DiscreteAutomataWorld(WorldBase):
                     new_homeo.append(direction)
 
         # Emit next observation using active pre-step regime (matching oracle one_step_log_loss)
-        o_next = np.array(_emit_observation(cfg, reg, q_next, b_next), dtype=np.int64)
+        o_next = np.array(
+            _apply_ext_obs_shift(
+                _emit_observation(cfg, reg, q_next, b_next),
+                self._laws,
+                self._tick,
+            ),
+            dtype=np.int64,
+        )
         self._tick += 1
         self._q = q_next
         self._circuit_bits = b_next
@@ -617,6 +664,7 @@ class DiscreteAutomataWorld(WorldBase):
             external_shift_tick=int(shift_tick),
             external_shift_intensity=float(intensity),
             external_regimes=ext_regimes,
+            seed=self.seed,
         )
         return DiscreteAutomataWorld(
             tier=self.tier,

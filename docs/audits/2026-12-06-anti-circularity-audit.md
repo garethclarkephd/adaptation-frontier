@@ -14,7 +14,7 @@ identifying hidden modality assumptions, resource-accounting loopholes, generato
 Current verdict: **PASS**. Eleven loopholes surfaced during the paper-stage audit across AC-1 through AC-4, closing
 into eight binding requirements (`AR-1` through `AR-8`) plus nine second-pass refinements (`R1` through `R9`). All
 eight requirements are now implemented in Subsystem 2 (`testbed/`) and verified end-to-end by `py -m pytest -q`
-(30 passed) and byte-identical `py -m testbed.cli --config configs/smoke.json` replays.
+(31 passed) and byte-identical `py -m testbed.cli --config configs/smoke.json` replays.
 
 ## 2. AC-1 Audit: Modality Neutrality
 

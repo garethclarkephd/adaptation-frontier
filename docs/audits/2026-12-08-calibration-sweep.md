@@ -7,7 +7,7 @@ spec: docs/specs/2026-12-06-universal-intelligence-test-design.md
 
 This profile records a deterministic 15-seed calibration sweep per tier across
 all three world classes in masked-viability mode (`root_seed=20261208`, `horizon=300`,
-`window=50`, `lam=0.05`, elapsed `105.47s`). Reproduce with
+`window=50`, `lam=0.05`, elapsed `111.52s`). Reproduce with
 `py scripts/calibration_sweep.py`.
 
 ## Solvability Gate and Complexity Profile (15 Seeds per Tier)
@@ -32,10 +32,10 @@ Evaluated 5 stationary clones per world slot across every boundary fault
 
 | Class/Tier/Fault | Within Tolerance | Pass Rate | Median Surprise Ratio |
 | --- | --- | --- | --- |
-| D/low/sensor_noise | 3/5 | 60.00% | 0.9167 |
+| D/low/sensor_noise | 5/5 | 100.00% | 1.0000 |
 | D/low/actuator_perm | 5/5 | 100.00% | 1.0000 |
-| D/low/action_latency | 4/5 | 80.00% | 1.0000 |
-| D/medium/sensor_noise | 3/5 | 60.00% | 1.2500 |
+| D/low/action_latency | 5/5 | 100.00% | 1.0476 |
+| D/medium/sensor_noise | 5/5 | 100.00% | 1.0000 |
 | D/medium/actuator_perm | 5/5 | 100.00% | 1.0000 |
 | D/medium/action_latency | 5/5 | 100.00% | 1.0000 |
 | D/high/sensor_noise | 5/5 | 100.00% | 1.0000 |
@@ -64,9 +64,9 @@ Evaluated 5 stationary clones per world slot across every boundary fault
 
 | Agent/Class | Prior Bits | Array FLOPs | Py Ops | Peak State Bits | Wall ms | Watchdog Kill |
 | --- | --- | --- | --- | --- | --- | --- |
-| ref_random/D | 3736 | 0 | 16530 | 984608 | 599.6 | False |
-| ref_random/C | 3736 | 1800 | 28830 | 984608 | 558.6 | False |
-| ref_random/R | 3736 | 0 | 16530 | 984608 | 592.8 | False |
-| ref_markov_1step/D | 14856 | 1164 | 73630 | 5106784 | 1404.7 | False |
-| ref_markov_1step/C | 14856 | 311466 | 125006 | 5106784 | 920.5 | False |
-| ref_markov_1step/R | 14856 | 528 | 67005 | 5106784 | 1521.3 | False |
+| ref_random/D | 3736 | 0 | 16530 | 984608 | 596.6 | False |
+| ref_random/C | 3736 | 1800 | 28830 | 984608 | 701.6 | False |
+| ref_random/R | 3736 | 0 | 16530 | 984608 | 626.7 | False |
+| ref_markov_1step/D | 14856 | 1164 | 73630 | 5106784 | 1544.0 | False |
+| ref_markov_1step/C | 14856 | 311466 | 125006 | 5106784 | 1019.0 | False |
+| ref_markov_1step/R | 14856 | 528 | 67005 | 5106784 | 1612.0 | False |
