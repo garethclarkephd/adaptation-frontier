@@ -1,0 +1,13 @@
+schema: portfolio/project@2
+id: general-intelligence
+name: "general-intelligence"
+aliases: []
+partition: personal
+domain: career
+owner: gareth
+kinds: [design, code]
+status: active
+summary: "Substrate-independent universal intelligence test, resource ledger and architecture backtracking protocol"
+bets: []
+scratch: general-intelligence-scratch
+created: 2026-12-06
