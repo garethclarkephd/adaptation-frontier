@@ -48,7 +48,16 @@ Before each unseen world family begins, `ChannelProtocol` applies a seeded bijec
 observation symbols (or a Mezzadri-normalized Haar-uniform orthogonal rotation $Q \in O(d)$ plus affine rescaling to
 continuous observations) and a seeded bijection $\pi_{\mathcal{A}}$ to action channels. In masked-viability mode, `v_t`
 is multiplexed into `o_t` before applying $Q$ or $\pi_{\mathcal{O}}$, `B` and `k` are omitted from `channel_spec`,
-and only a 1-bit `in_bounds` flag occupies the `v_t` slot. Primary `H1a` through `H5` claims must pass in
+and only a 1-bit `in_bounds` flag occupies the `v_t` slot. For continuous Class C, the $k$ viability coordinates
+are appended to the observation vector and rotated together with it by $Q$. For discrete Classes D and R, each
+coordinate $v_{t,j}$ is clipped to the testbed-internal range `ViabilitySpec.v_range` (which must contain $B$ and
+every initial state, and is never exposed to the agent), then quantized uniformly into $2^{b_v}$ levels
+($b_v = 8$). Each level is encoded as a symbol from a reserved sub-alphabet $\mathcal{O}_v$ disjoint from
+$\mathcal{O}$. The $k$ symbols are placed in the observation sequence by a seeded position permutation $\sigma$,
+fixed per world family; for variable-length Class R observations they are inserted at seeded per-tick offsets
+instead. $\pi_{\mathcal{O}}$ then acts on the extended alphabet $\mathcal{O} \cup \mathcal{O}_v$, so neither symbol
+identity nor position marks which entries carry viability, and experience bits count
+$\lceil \log_2 |\mathcal{O} \cup \mathcal{O}_v| \rceil$ per symbol in this mode. Primary `H1a` through `H5` claims must pass in
 masked-viability mode, with standard interoceptive mode retained as a secondary diagnostic. Optimal performance must
 stay invariant under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ and $(Q, \pi_{\mathcal{A}})$. During evaluation, agents
 execute inside a sandboxed worker process enforced on Windows 11 by Win32 Job Objects (memory and process-tree caps)
@@ -78,7 +87,9 @@ margin is $d_B = \frac{1}{T} \sum_{t=0}^{T-1} \text{clip}(\min_j (1 - |v_{t,j} -
 $m_j = (l_j + u_j)/2$ and $h_j = (u_j - l_j)/2$. For each $\lambda$-shift at $t_{\text{shift}}$, right-censored
 recovery latency $T_{\text{rec}}$ equals the first post-shift tick $t \ge t_{\text{shift}} + W - 1$ where post-shift
 rolling viability $\bar{G}_{\text{via}}(t, W) \ge 0.75$ (censored to $t_{\text{next}} - t_{\text{shift}}$ on
-non-recovery), reported as the median across shifts. Disembodied reasoning appears in Class R as the boundary case
+non-recovery, with $t_{\text{next}} = T$ for the last shift, and flagged `recovered = false`), reported as the median
+across shifts. A median that falls on a censored value is a lower bound. A comparison between two medians is decided
+only when the median claimed to be lower is uncensored; if both are censored, the comparison is inconclusive. Disembodied reasoning appears in Class R as the boundary case
 $k = 1$, formulated as discrete target-action classification where $v_t$ tracks rolling accuracy over $W = 20$ ticks
 against survival floor $0.75$ under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ permutations.
 
@@ -91,6 +102,14 @@ $G_{\text{via}}(w) \ge 0.90$, uniform-random and fixed-budget constant-action st
 $G_{\text{via}}(w) \le 0.25$, and a 1-step Markov reactive baseline (tabular for D/R; online ridge/kNN regression for
 C) achieves $G_{\text{via}}(w) \le 0.40$ on medium and high tiers. Rejected seeds and per-tier acceptance rates are
 logged so generator distributions remain auditable.
+
+`LawOracle` is privileged in knowledge, not in observation. It knows the world's generator, the current law
+(including every $\lambda$-shift time and post-shift law), the `ViabilitySpec`, and every channel transform ($Q$ or
+$\pi_{\mathcal{O}}$, the position permutation $\sigma$, $\pi_{\mathcal{A}}$, and the affine offsets). It still receives
+observations only through the quantized $b_{\text{ch}}$ channel (masked when the run is in masked-viability mode),
+acts through $\pi_{\mathcal{A}}$, and tracks latent state by Bayesian filtering: exact for Classes D and R, and a
+seeded particle filter with a fixed particle budget for Class C. Its one-step log-loss is computed from that filtered
+predictive distribution. A world whose quantization or masking destroys solvability therefore fails the oracle floor.
 
 ## 4. Operational Self-Modelling Probe
 
@@ -139,7 +158,9 @@ across replays):
   across `o_t` and `v_t` up to the first tick $t \ge W - 1$ ($W = 50$) where rolling viability
   $\bar{G}_{\text{via}}(t, W) \ge 0.75$. Non-converging runs set `converged = false` and $E = +\infty$ for Pareto
   comparisons (logging total `episode_bits` separately). For $\lambda > 0$, `E_post_shift` records channel bits from
-  each shift tick until post-shift rolling viability recovers to $0.75$ (or $+\infty$).
+  each shift tick until post-shift rolling viability recovers to $0.75$. It is right-censored exactly like
+  $T_{\text{rec}}$ (bits received up to $t_{\text{next}}$, flagged `recovered = false`), and its medians follow the
+  censored-comparison rule in Section 3.
 - **Online compute and memory ($C$):** Deterministic tuple `(array_flops, py_ops, peak_state_bits)` metered
   externally via ufunc/`TorchDispatchMode` FLOP formulas, `sys.monitoring`/`sys.settrace` bytecode counts, and
   canonical serialized `state` bytes plus `tracemalloc` peak delta and metered array bytes.
@@ -180,7 +201,7 @@ on the exact same `ChannelProtocol`:
 - **Level C (Non-Neural and Hybrid Substrates):** Minimum Description Length (MDL) program-synthesis search, active
   inference Bayesian world models, causal-intervention planners, and neuro-symbolic hybrids.
 
-Five falsifiable hypotheses guide the initial backtracking audit from test demands to computational mechanisms:
+Six falsifiable hypotheses (`H1a`, `H1b`, and `H2` through `H5`) guide the initial backtracking audit from test demands to computational mechanisms:
 
 1. **H1a (Online-only causal induction, $P_{\text{train}} = 0$):** Under mid-episode shifts ($\lambda > 0$), online
    Level B/C learners reach $\ge 2\times$ lower median `E_post_shift` than test-time-adapted Level A (`A2`,
@@ -223,5 +244,5 @@ Completion gates govern transitions between subsystems. Subsystem 1 finishes onc
 self-review, satisfies the prose scan gate, and receives design sign-off. Subsystem 2 finishes once deterministic
 pytest suites verify `ChannelProtocol` permutation invariance, automated solvability filtering, exact
 `ResourceLedger` accounting, and `SelfModelProbe` injection across Classes D, C, and R. Subsystem 3 finishes once
-each hypothesis H1 through H5 has reproducible ablation evidence across Level A, B, and C baselines recorded on the
+each hypothesis (`H1a`, `H1b`, and `H2` through `H5`) has reproducible ablation evidence across Level A, B, and C baselines recorded on the
 $(G, P, E, C)$ Pareto frontier.

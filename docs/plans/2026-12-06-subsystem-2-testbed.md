@@ -51,11 +51,17 @@ bijections $\pi_{\mathcal{O}}$ and $\pi_{\mathcal{A}}$. For continuous worlds, g
 Haar-uniform rotation $Q \in O(d)$ (`Q *= sign(diag(R))`, zero signs mapped to `+1`) plus per-channel affine offset
 and scale (`AR-2`). Quantize observations to fixed precision $b_{\text{ch}}$ (`AR-6`). Support standard interoceptive
 mode and masked-viability mode (`AR-3`), multiplexing `v_t` into `o_t` *before* applying $Q$ or $\pi_{\mathcal{O}}$,
-stripping `B` and `k` from `ChannelSpec`, and passing only a 1-bit `in_bounds` scalar in the `v_t` slot.
+stripping `B` and `k` from `ChannelSpec`, and passing only a 1-bit `in_bounds` scalar in the `v_t` slot. For
+Classes D and R, clip each `v_t` coordinate to `ViabilitySpec.v_range`, quantize it to $2^{b_v}$ levels ($b_v = 8$)
+as symbols of a reserved sub-alphabet $\mathcal{O}_v$, place them by a seeded per-family position permutation
+$\sigma$ (seeded per-tick offsets for variable-length Class R), and apply $\pi_{\mathcal{O}}$ over
+$\mathcal{O} \cup \mathcal{O}_v$ (spec Section 2).
 
 - [ ] Write failing test `tests/test_channel.py::test_orthogonal_rotation_bijection_and_masked_viability` asserting
   exact discrete inverse recovery, Haar orthogonality $Q^T Q = I$ within $10^{-10}$ with positive diagonal signs on
-  `R`, fixed precision $b_{\text{ch}}$, and pre-rotation multiplexing with stripped `B`/`k` in masked mode.
+  `R`, fixed precision $b_{\text{ch}}$, pre-rotation multiplexing with stripped `B`/`k` in masked mode, and for
+  discrete masked mode a disjoint $\mathcal{O}_v$, $2^{b_v}$ quantization levels, seeded $\sigma$ placement that
+  varies across families, and bit counts of $\lceil \log_2 |\mathcal{O} \cup \mathcal{O}_v| \rceil$ per symbol.
 - [ ] Implement `testbed/channel.py:ChannelProtocol` and `testbed/channel.py:ChannelCodec`.
 - [ ] Run `py -m pytest tests/test_channel.py -q` and confirm all tests pass.
 
@@ -69,7 +75,9 @@ stripping `B` and `k` from `ChannelSpec`, and passing only a 1-bit `in_bounds` s
 - Test: `tests/test_class_d.py`
 
 Define `testbed/worlds/base.py:WorldBase` (including `canonical_ast() -> CanonicalWorldAST` and outside-$B$ initial
-state setup) and `LawOracle` (`oracle_action()` and $\epsilon$-smoothed `one_step_log_loss(eps=1e-4)`). Implement
+state setup) and `LawOracle` (`oracle_action()` and $\epsilon$-smoothed `one_step_log_loss(eps=1e-4)`). Per spec
+Section 3, `LawOracle` knows the laws, shift schedule and channel transforms but observes only through the quantized
+(optionally masked) channel and filters latent state from it. Implement
 `testbed/worlds/class_d.py:DiscreteAutomataFamily` generating finite-state transducers and graph-local boolean
 circuits across low, medium, and high $L_g$ tiers (pinned CBOR + zstd bits), with $\lambda$-triggered transition
 shifts and homeostatic viability bounds $B$.
@@ -92,7 +100,8 @@ shifts and homeostatic viability bounds $B$.
 Implement `testbed/worlds/class_c.py:ContinuousControlFamily` generating coupled nonlinear difference systems with
 inertia, Gaussian noise, mandatory observation-to-action lag $\Delta t \ge 1$ (`AR-1`), destabilizing initial states
 outside $B$, $\lambda$-triggered dynamics shifts, and `CanonicalWorldAST` serialization. Provide a stabilizing
-`LawOracle` controller and exact Gaussian `one_step_log_loss()`.
+`LawOracle` controller driven by a seeded fixed-budget particle filter over channel observations, with
+`one_step_log_loss()` computed exactly from the filter's Gaussian-mixture predictive.
 
 - [ ] Write failing test `tests/test_class_c.py::test_class_c_lag_viability_and_oracle` asserting nonzero lag response
   ($\Delta t \ge 1$), non-diagonal coupling matrices, bounded trajectories under `LawOracle` ($G_{\text{via}} \ge 0.90$),
@@ -179,7 +188,8 @@ optional `report_uncertainty` Brier/ECE separately as `U_ece`.
 Implement `testbed/ledger.py:PriorVerifier` (pinned `ZstdCompressor(level=3, threads=1)` bits $P$ over canonical
 zero-mtime tar $S_0$ storing normalized Python ASTs and weights, external `manifest.json` SHA-256 verification per
 `AR-5`) and `ResourceLedger` computing closed-form `(G_via, G_ood_ret, T_rec, d_B)`, dual `(E_raw, E_zstd)` gated
-strictly to $t \ge W - 1$ ($W = 50$, non-converged $E = +\infty$), and `E_post_shift` (`AR-6`). Enforce
+strictly to $t \ge W - 1$ ($W = 50$, non-converged $E = +\infty$), and `E_post_shift` right-censored at the next
+shift like `T_rec` with a `recovered` flag (`AR-6`). Enforce
 `ASTImportGuard` paired with a runtime `sys.meta_path` whitelist, stripped `__builtins__`, approved primitive
 facades restricting free imports strictly to elementary array allocation, arithmetic, matmul, FFT, and RNG while
 billing `torch.autograd` and high-level `linalg` solvers inside $S_0$ (`AR-4`), and `agents/` vs `testbed/worlds/`
@@ -194,7 +204,7 @@ worst-case remaining ticks on watchdog kill.
   asserting external manifest digest checks, canonical AST normalization invariance for $P$, runtime bypass blocks
   (`importlib`, `__import__`, `exec`, `torch.autograd`, `numpy.linalg.solve`, `torch.nn` via AST/meta_path without
   requiring `torch` installed, `testbed.worlds`), dual `(array_flops, py_ops)` metering on NumPy and pure-Python
-  loops, $t \ge W - 1$ convergence and `E_post_shift`, and Win32 Job Object + audit-hook enforcement ending the
+  loops, $t \ge W - 1$ convergence, right-censored `E_post_shift` and `T_rec` with matching `recovered` flags, and Win32 Job Object + audit-hook enforcement ending the
   episode on overrun.
 - [ ] Implement `testbed/ledger.py`, `testbed/metering.py`, and `testbed/sandbox.py`.
 - [ ] Run `py -m pytest tests/test_ledger_and_sandbox.py -q` and confirm all tests pass.

@@ -45,7 +45,9 @@ special handling for `v_t` without ever discovering which observations track per
 
 **Resolution (`AR-3`):** Add a mandatory **masked-viability mode** in Subsystem 2 that multiplexes `v_t` coordinates
 into `o_t` *before* applying $Q$ (Class C) or $\pi_{\mathcal{O}}$ (Classes D and R), strips `B` and `k` from
-`ChannelSpec`, and exposes only a 1-bit `in_bounds` scalar in the `v_t` slot. Primary `H1a` through `H5` claims must
+`ChannelSpec`, and exposes only a 1-bit `in_bounds` scalar in the `v_t` slot. For Classes D and R, `v_t`
+coordinates are quantized to $2^{b_v}$ levels, encoded as symbols of a reserved sub-alphabet, and placed at seeded
+positions before $\pi_{\mathcal{O}}$ acts on the extended alphabet (spec Section 2). Primary `H1a` through `H5` claims must
 pass in masked-viability mode, while standard interoceptive mode remains a secondary diagnostic track.
 
 ## 3. AC-2 Audit: Prior Transparency
@@ -121,7 +123,8 @@ dedicated calibration seeds strictly disjoint from held-out evaluation seeds.
 
 Phrases such as "substantially higher $E$" lack numeric refutation bounds. Before Subsystem 3 evaluation seeds run,
 each hypothesis binds to a pre-registered quantitative threshold across at least two of the three world classes (with
-95% bootstrap confidence intervals over seed medians):
+95% bootstrap confidence intervals over seed medians). H4 is the exception: it concerns compositional generalization,
+which only Class R tests, so it binds to Class R alone.
 
 | Hypothesis | Support Threshold (relative to Level A control) | Refutation Condition |
 | --- | --- | --- |
