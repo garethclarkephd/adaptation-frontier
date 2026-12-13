@@ -4,6 +4,3 @@ __pycache__/
 .pytest_cache/
 .venv/
 .agent-threads/
-
-# Nested prototype repo (own git history; see PROJECT.yaml scratch:)
-/general-intelligence-scratch/

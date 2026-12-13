@@ -9,5 +9,6 @@ kinds: [design, code]
 status: active
 summary: "Substrate-independent universal intelligence test, resource ledger and architecture backtracking protocol"
 bets: []
-scratch: general-intelligence-scratch
+stage: prototype
+timebox_until: 2026-12-27
 created: 2026-12-06
