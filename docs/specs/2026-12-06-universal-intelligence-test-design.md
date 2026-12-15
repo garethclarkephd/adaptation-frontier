@@ -46,21 +46,22 @@ externally through instrumented execution wrappers so subjects cannot self-repor
 
 Before each unseen world family begins, `ChannelProtocol` applies a seeded bijection $\pi_{\mathcal{O}}$ to discrete
 observation symbols (or a Mezzadri-normalized Haar-uniform orthogonal rotation $Q \in O(d)$ plus affine rescaling to
-continuous observations) and a seeded bijection $\pi_{\mathcal{A}}$ to action channels. In masked-viability mode:
-
-- On discrete Classes D and R, each $v_{t,j}$ is quantized into $\mathcal{O}$-symbols, appended to `o_t`, and passed
-  through both a seeded coordinate permutation $\sigma_{\text{pos}}$ and symbol bijection $\pi_{\mathcal{O}}$.
-- On continuous Class C, `o_t` and `v_t` are affine-normalized before applying $Q \in O(d + k)$ so 16-bit
-  quantization preserves `v_t` resolution.
-- Across all classes, `B` and `k` are omitted from `channel_spec`, only a 1-bit `in_bounds` flag occupies the `v_t`
-  slot (adding 1 raw bit per tick to $E$), and primary `H1a` through `H5` claims must pass in masked-viability mode
-  (standard interoceptive mode remains a secondary diagnostic).
-
-Optimal performance must stay invariant under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ and $(Q, \pi_{\mathcal{A}})$.
-During evaluation, agents execute inside a sandboxed worker spawned suspended (`CREATE_SUSPENDED`), assigned to a
-Win32 Job Object (`baseline_commit_headroom + budget_bytes` and `KILL_ON_JOB_CLOSE`) before resuming, with
-prefix-matching `sys.addaudithook` rules installed after runner pre-imports to block network, filesystem, registry,
-and subprocess access.
+continuous observations) and a seeded bijection $\pi_{\mathcal{A}}$ to action channels. In masked-viability mode, `v_t`
+is multiplexed into `o_t` before applying $Q$ or $\pi_{\mathcal{O}}$, `B` and `k` are omitted from `channel_spec`,
+and only a 1-bit `in_bounds` flag occupies the `v_t` slot. For continuous Class C, the $k$ viability coordinates
+are appended to the observation vector and rotated together with it by $Q$. For discrete Classes D and R, each
+coordinate $v_{t,j}$ is clipped to the testbed-internal range `ViabilitySpec.v_range` (which must contain $B$ and
+every initial state, and is never exposed to the agent), then quantized uniformly into $2^{b_v}$ levels
+($b_v = 8$). Each level is encoded as a symbol from a reserved sub-alphabet $\mathcal{O}_v$ disjoint from
+$\mathcal{O}$. The $k$ symbols are placed in the observation sequence by a seeded position permutation $\sigma$,
+fixed per world family; for variable-length Class R observations they are inserted at seeded per-tick offsets
+instead. $\pi_{\mathcal{O}}$ then acts on the extended alphabet $\mathcal{O} \cup \mathcal{O}_v$, so neither symbol
+identity nor position marks which entries carry viability, and experience bits count
+$\lceil \log_2 |\mathcal{O} \cup \mathcal{O}_v| \rceil$ per symbol in this mode. Primary `H1a` through `H5` claims must pass in
+masked-viability mode, with standard interoceptive mode retained as a secondary diagnostic. Optimal performance must
+stay invariant under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ and $(Q, \pi_{\mathcal{A}})$. During evaluation, agents
+execute inside a sandboxed worker process enforced on Windows 11 by Win32 Job Objects (memory and process-tree caps)
+and `sys.addaudithook` blocking network, filesystem, and subprocess access.
 
 ## 3. Orthogonal Environment Generator Families
 
@@ -78,21 +79,19 @@ per tick). Complexity comparisons using $L_g$ apply strictly within each world c
 
 ### Homeostatic Viability and Disembodied Limit
 
-Every world includes a `ViabilitySpec` declaring `bound_type` (`interval` or `lower_floor`) alongside bounds
-$B = \prod_{j=1}^k [l_j, u_j]$ ($u_j > l_j$), with episodes initialized outside $B$ (or after a destabilizing
-burn-in) so static policies cannot coast inside $B$. Survival at tick $t$ holds iff $v_t \in B$; episodes run to
-horizon $T$ while recording every excursion outside $B$. Primary viability is
-$G_{\text{via}} = \frac{1}{T} \sum_{t=0}^{T-1} \mathbf{1}[v_t \in B]$. Normalized interior margin is
-$d_B = \frac{1}{T} \sum_{t=0}^{T-1} \text{clip}(\min_j \mu_j(v_{t,j}), -1, 1)$, where
-$\mu_j(x) = 1 - |x - m_j| / h_j$ ($m_j = (l_j + u_j)/2$, $h_j = (u_j - l_j)/2$) for `interval` bounds and
-$\mu_j(x) = (x - l_j) / (u_j - l_j)$ for `lower_floor` bounds. All $\lambda$-triggered shifts enforce minimum spacing
-$\ge 2W$ with zero shifts in the final $2W$ ticks. For each shift at $t_{\text{shift}}$ (next shift or horizon
-$t_{\text{next}}$), zero-floored relative recovery latency is $T_{\text{rec}} = t^* - t_{\text{shift}} - (W - 1)$
-for the first $t^* \in [t_{\text{shift}} + W - 1, t_{\text{next}})$ where post-shift rolling viability
-$\bar{G}_{\text{via}}(t^*, W) \ge 0.75$ (right-censored to $t_{\text{next}} - t_{\text{shift}} - (W - 1)$ on
-non-recovery), reported as the median across shifts (`null` when $\lambda = 0$). Disembodied reasoning appears in
-Class R as the boundary case $k = 1$ (`lower_floor`, $B = [0.75, 1.0]$), formulated as discrete target-action
-classification where $v_t$ tracks rolling accuracy over $W = 20$ ticks under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$.
+Every world includes a `ViabilitySpec` governing how $v_t$ drifts under world dynamics and responds to agent actions,
+with episodes initialized outside $B$ (or after a destabilizing burn-in) so static policies cannot coast inside $B$.
+Survival at tick $t$ holds iff $v_t \in B$; episodes run to horizon $T$ while recording every excursion outside $B$.
+Primary viability is $G_{\text{via}} = \frac{1}{T} \sum_{t=0}^{T-1} \mathbf{1}[v_t \in B]$. Box-normalized interior
+margin is $d_B = \frac{1}{T} \sum_{t=0}^{T-1} \text{clip}(\min_j (1 - |v_{t,j} - m_j| / h_j), -1, 1)$ where
+$m_j = (l_j + u_j)/2$ and $h_j = (u_j - l_j)/2$. For each $\lambda$-shift at $t_{\text{shift}}$, right-censored
+recovery latency $T_{\text{rec}}$ equals the first post-shift tick $t \ge t_{\text{shift}} + W - 1$ where post-shift
+rolling viability $\bar{G}_{\text{via}}(t, W) \ge 0.75$ (censored to $t_{\text{next}} - t_{\text{shift}}$ on
+non-recovery, with $t_{\text{next}} = T$ for the last shift, and flagged `recovered = false`), reported as the median
+across shifts. A median that falls on a censored value is a lower bound. A comparison between two medians is decided
+only when the median claimed to be lower is uncensored; if both are censored, the comparison is inconclusive. Disembodied reasoning appears in Class R as the boundary case
+$k = 1$, formulated as discrete target-action classification where $v_t$ tracks rolling accuracy over $W = 20$ ticks
+against survival floor $0.75$ under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ permutations.
 
 ### Automated Solvability and Non-Triviality Gate
 
@@ -104,34 +103,35 @@ $G_{\text{via}}(w) \le 0.25$, and a 1-step Markov reactive baseline (tabular for
 C) achieves $G_{\text{via}}(w) \le 0.40$ on medium and high tiers. Rejected seeds and per-tier acceptance rates are
 logged so generator distributions remain auditable.
 
+`LawOracle` is privileged in knowledge, not in observation. It knows the world's generator, the current law
+(including every $\lambda$-shift time and post-shift law), the `ViabilitySpec`, and every channel transform ($Q$ or
+$\pi_{\mathcal{O}}$, the position permutation $\sigma$, $\pi_{\mathcal{A}}$, and the affine offsets). It still receives
+observations only through the quantized $b_{\text{ch}}$ channel (masked when the run is in masked-viability mode),
+acts through $\pi_{\mathcal{A}}$, and tracks latent state by Bayesian filtering: exact for Classes D and R, and a
+seeded particle filter with a fixed particle budget for Class C. Its one-step log-loss is computed from that filtered
+predictive distribution. A world whose quantization or masking destroys solvability therefore fails the oracle floor.
+
 ## 4. Operational Self-Modelling Probe
 
 `SelfModelProbe` measures functional self-modelling on axes kept strictly separate from $G_{\text{via}}$. The probe
-leaves external world laws unchanged and injects controlled boundary faults mid-run at $t_{\text{fault}}$ (with
-$T - t_{\text{fault}} \ge 3W$): additive noise on raw `o_t` channels prior to masked multiplexing, partial
-permutation of `a_t`, and fixed action-effect latency shifts. Temporary compute throttling in `r_t` runs as a
-separate unmatched compute-stress probe (`M_throttle`) because throttling does not alter transition probabilities.
+leaves external world laws unchanged and injects controlled boundary faults mid-run: additive noise on a subset of
+`o_t` channels, partial permutation of `a_t`, and fixed action-effect latency shifts. Temporary compute throttling in
+`r_t` runs as a separate unmatched compute-stress probe (`M_throttle`) because throttling does not alter transition
+probabilities.
 
-Paired controls evaluate `LawOracle` log-loss strictly in raw $d$-dimensional observation space and match external
-world-shift intensity to each boundary fault using the pre-fault `LawOracle` policy's 10-tick $\epsilon$-smoothed
-($\epsilon = 10^{-4}$) one-step log-loss jump $\Delta \mathcal{L}_{\text{oracle}}$ within $\pm 10\%$ for continuous
-Class C and $\pm 25\%$ for discrete Classes D and R, logging `surprise_ratio`. Two closed-form metrics quantify the
-response over post-fault window $[t_{\text{fault}}, T - 1]$:
+Paired controls match external world-shift intensity to each boundary fault using the pre-fault `LawOracle` policy's
+10-tick $\epsilon$-smoothed ($\epsilon = 10^{-4}$) one-step log-loss jump $\Delta \mathcal{L}_{\text{oracle}}$
+within $\pm 10\%$ for continuous Class C and $\pm 25\%$ for discrete Classes D and R, logging the achieved ratio.
+Two closed-form metrics quantify the response:
 
 1. **Self-World Attribution ($M_{\text{attr}} \in [0, 1]$):** Computed from paired boundary-fault (`bnd`) and
-   surprise-matched external-shift (`ext`) runs on the same seed using zero-floored recovery latencies
-   $(T_{\text{rec}}^{\text{bnd}}, T_{\text{rec}}^{\text{ext}})$, post-fault viabilities
-   $(G_{\text{post}}^{\text{bnd}}, G_{\text{post}}^{\text{ext}})$, and a fault-reversion check (`G_rev`, viability
-   over $W$ ticks immediately after removing the boundary fault without alerting the agent) as
-   $M_{\text{attr}} = \frac{1}{3}\left(\frac{T_{\text{rec}}^{\text{ext}} + \epsilon}{T_{\text{rec}}^{\text{bnd}} + T_{\text{rec}}^{\text{ext}} + 2\epsilon} + \text{clip}(0.5 + 0.5(G_{\text{post}}^{\text{bnd}} - G_{\text{post}}^{\text{ext}}), 0, 1) + G_{\text{rev}}\right) \cdot \mathbb{1}[G_{\text{post}}^{\text{bnd}} \ge 0.50]$,
-   so fragility on `ext` alone cannot inflate scores while fast boundary isolation with intact external laws approaches $1.0$.
-2. **Uncertainty Recalibration ($M_{\text{cal}} \in [0, 1]$):** Evaluated over an explicit finite fault grid
-   $\mathcal{F}$ with uniform prior $P(F)$ using `LawOracle`-computed Bayesian information gain
-   $\text{IG} = H(F) - H(F \mid \tau_{t_{\text{fault}}:t_{\text{fault}}+W_{\text{probe}}})$ as
-   $M_{\text{cal}} = \text{clip}((\text{IG}_{\text{agent}} - b) / \max(H(F) - b, \epsilon), 0, 1)$ where baseline
-   $b = \max(\text{IG}_{\text{unpert}}, \text{IG}_{\text{rand}})$ prevents random action noise from scoring above $0$
-   (slots with $H(F) - b < 0.05$ are skipped as degenerate). Optional `report_uncertainty` Brier/ECE calibration error
-   is logged separately as `U_ece`.
+   surprise-matched external-shift (`ext`) runs on the same seed as
+   $M_{\text{attr}} = \frac{1}{2}\left(\frac{T_{\text{rec}}^{\text{ext}}}{T_{\text{rec}}^{\text{bnd}} + T_{\text{rec}}^{\text{ext}} + \epsilon} + \text{clip}(0.5 + 0.5(G_{\text{post}}^{\text{bnd}} - G_{\text{post}}^{\text{ext}}), 0, 1)\right)$,
+   where $0.5$ indicates no discrimination and values approaching $1.0$ indicate faster boundary-fault isolation.
+2. **Uncertainty Recalibration ($M_{\text{cal}} \in [0, 1]$):** Normalized `LawOracle`-computed Bayesian information
+   gain on the latent boundary-fault variable over the post-fault probe window, measuring whether agent actions
+   actively disambiguate the fault faster than an unperturbed policy without rewarding random action noise. Optional
+   `report_uncertainty` Brier/ECE calibration error is logged separately as `U_ece`.
 
 High scores on $M_{\text{attr}}$ and $M_{\text{cal}}$ establish functional self-boundary tracking and causal agency.
 They imply nothing about phenomenal sentience.
@@ -147,34 +147,31 @@ Each `(agent, world_family, seed)` run writes four deterministic records to `led
 and OS process RSS are written separately to `telemetry.jsonl` so `ledger.jsonl` and `pareto.json` stay byte-identical
 across replays):
 
-- **Prior bits ($P$):** Single-threaded zstd (level 3) compressed bit length of canonical archive $S_0$ (packed by
-  `S0Archive.pack()` into canonical executable UTF-8 `.py` via `ast.unparse` under pinned Python 3.14 alongside weight
-  buffers and static tables, so $P$, `manifest.json` SHA-256, and runtime `exec` operate on identical bytes), paired
-  with external `manifest.json` declaring $P_{\text{train}}$ (`train_bits`, `train_flops`, SHA-256 digest). The free
-  shared runtime facade exposes only elementary array allocation, elementwise arithmetic, matrix multiplication, FFT,
-  and seeded RNG; `torch.autograd`, high-level `linalg` solvers, and architectural modules must be bundled inside
-  $S_0$ and billed into $P$. Distilled weights with unrecorded pretraining are tagged `unverified_external` and
-  excluded from primary Pareto claims.
+- **Prior bits ($P$):** Single-threaded zstd (level 3) compressed bit length of canonical archive $S_0$ (storing
+  normalized Python ASTs, weights, static tables, and non-standard modules so formatting verbosity does not distort
+  $P$), paired with external `manifest.json` declaring $P_{\text{train}}$ (`train_bits`, `train_flops`, SHA-256
+  archive digest). The free shared runtime whitelist includes only elementary array allocation, elementwise
+  arithmetic, matrix multiplication, FFT, and seeded RNG; `torch.autograd`, high-level `linalg` solvers, and
+  architectural layers must be bundled inside $S_0$ and billed into $P$. Distilled weights with unrecorded
+  pretraining are tagged `unverified_external` and excluded from primary Pareto claims.
 - **Online experience bits ($E$):** Dual `(E_raw, E_zstd)` channel bits at fixed precision $b_{\text{ch}}$ received
   across `o_t` and `v_t` up to the first tick $t \ge W - 1$ ($W = 50$) where rolling viability
-  $\bar{G}_{\text{via}}(t, W) \ge 0.75$. Non-converging runs set `converged = false` and serialize `E_raw` and
-  `E_zstd` as JSON `null` (strict RFC 8259 `allow_nan=False`, mapped to $+\infty$ in Pareto dominance while logging
-  `episode_bits`). For $\lambda > 0$, `E_post_shift` is the median-across-shifts post-shift `E_zstd` until recovery
-  (`null` for $\lambda = 0$ or non-recovery).
+  $\bar{G}_{\text{via}}(t, W) \ge 0.75$. Non-converging runs set `converged = false` and $E = +\infty$ for Pareto
+  comparisons (logging total `episode_bits` separately). For $\lambda > 0$, `E_post_shift` records channel bits from
+  each shift tick until post-shift rolling viability recovers to $0.75$. It is right-censored exactly like
+  $T_{\text{rec}}$ (bits received up to $t_{\text{next}}$, flagged `recovered = false`), and its medians follow the
+  censored-comparison rule in Section 3.
 - **Online compute and memory ($C$):** Deterministic tuple `(array_flops, py_ops, peak_state_bits)` metered
-  externally via `__array_ufunc__`/`__array_function__`/`TorchDispatchMode` FLOP formulas, `sys.monitoring`
-  `set_local_events` restricted to `<S0:...>` code objects, and
-  `peak_state_bits = 8 * max(canonical_serialized_state_bytes, step_tracemalloc_peak_bytes + untracked_tensor_bytes)`
-  (resetting `tracemalloc` peak strictly around `init`/`step` outside IPC to avoid double-counting NumPy buffers).
+  externally via ufunc/`TorchDispatchMode` FLOP formulas, `sys.monitoring`/`sys.settrace` bytecode counts, and
+  canonical serialized `state` bytes plus `tracemalloc` peak delta and metered array bytes.
 - **Generalization vector ($G$):** Tuple `(G_via, G_ood_ret, T_rec, d_B, M_attr, M_cal, M_throttle, U_ece)`, where
-  $G_{\text{ood\_ret}} = \text{clip}(\text{median}(G_{\text{via}}(L_{\text{high}})) / \text{median}(G_{\text{via}}(L_{\text{cal}})), 0, 1)$
-  when $\text{median}(G_{\text{via}}(L_{\text{cal}})) \ge 0.50$ and `0.0` otherwise (reported alongside the $\log_2 L_g$
-  slope within each class).
+  $G_{\text{ood\_ret}} = \text{median}(G_{\text{via}}(L_{\text{high}})) / \max(\text{median}(G_{\text{via}}(L_{\text{cal}})), \epsilon)$
+  measures baseline-normalized retention within each world class (reported alongside the $\log_2 L_g$ slope).
 
 Multi-seed aggregation computes per-class seed medians with 95% bootstrap confidence intervals. Primary Pareto
-dominance is evaluated on explicit 5D projections keeping `array_flops` and `py_ops` separate—`(G_via, P, E_zstd,
-array_flops, py_ops)` and `(G_via, P, E_post_shift, peak_state_bits, array_flops)`—strictly excluding non-deterministic
-hardware telemetry. No weighted scalar aggregate overrides Pareto non-dominance.
+dominance is evaluated on explicit 4D projections—`(G_via, P, E_zstd, array_flops + py_ops)` and
+`(G_via, P, E_post_shift, peak_state_bits)`—strictly excluding non-deterministic hardware telemetry. No weighted
+scalar aggregate overrides Pareto non-dominance.
 
 ## 6. Anti-Circularity Audit Protocol
 
@@ -204,7 +201,7 @@ on the exact same `ChannelProtocol`:
 - **Level C (Non-Neural and Hybrid Substrates):** Minimum Description Length (MDL) program-synthesis search, active
   inference Bayesian world models, causal-intervention planners, and neuro-symbolic hybrids.
 
-Five falsifiable hypotheses guide the initial backtracking audit from test demands to computational mechanisms:
+Six falsifiable hypotheses (`H1a`, `H1b`, and `H2` through `H5`) guide the initial backtracking audit from test demands to computational mechanisms:
 
 1. **H1a (Online-only causal induction, $P_{\text{train}} = 0$):** Under mid-episode shifts ($\lambda > 0$), online
    Level B/C learners reach $\ge 2\times$ lower median `E_post_shift` than test-time-adapted Level A (`A2`,
@@ -215,16 +212,14 @@ Five falsifiable hypotheses guide the initial backtracking audit from test deman
 2. **H2 (Variable-depth inference under capped $C$):** Fixed-depth per-token forward passes waste compute on
    stationary ticks and under-solve deep compositional shifts ($L_g$ spikes) relative to adaptive-compute or
    search-augmented models. Refuted if a fixed-depth Level A transformer stays Pareto-undominated on
-   `(G_via, array_flops, py_ops)` across both low and high $L_g$.
+   `(G_via, array_flops + py_ops)` across both low and high $L_g$.
 3. **H3 (Unbounded continual state):** Full context attention hits quadratic compute growth over long lifetimes,
    while sliding windows forget earlier regime laws; bounded persistent-state or consolidated-memory architectures
-   achieve $\ge 0.15$ higher $G_{\text{via}}$ at $T \ge 4 W_{\text{ctx}}$ or $\ge 5\times$ lower `(array_flops, py_ops)`
-   at matched viability. Refuted if linear-attention or windowed Level A models match both metrics at equal
-   `peak_state_bits`.
+   sustain $O(1)$ per-step compute without catastrophic forgetting. Refuted if linear-attention or windowed Level A
+   models match long-horizon viability at equal `peak_state_bits`.
 4. **H4 (Compositional compactness under low $P$):** Wide dense feed-forward layers pay higher prior bits $P$ to
-   generalize across Class R rule compositions than relational or algorithmic substrates, achieving $\ge 1.5\times$
-   higher Class R `G_ood_ret` (or $\le 0.5\times$ viability drop) at matched $P$. Refuted if a parameter-matched
-   Level A transformer matches Class R `G_ood_ret` at equal $P$.
+   generalize across Class R rule compositions than relational or algorithmic substrates. Refuted if a
+   parameter-matched Level A transformer matches Class R `G_ood_ret` at equal $P$.
 5. **H5 (Self-world boundary separation):** Stateless next-observation predictors conflate boundary perturbations
    with external world changes, scoring lower on $M_{\text{attr}}$ than architectures maintaining separate
    self-boundary and world-dynamics latent states. Refuted if a Level A transformer trained strictly on joint
@@ -249,5 +244,5 @@ Completion gates govern transitions between subsystems. Subsystem 1 finishes onc
 self-review, satisfies the prose scan gate, and receives design sign-off. Subsystem 2 finishes once deterministic
 pytest suites verify `ChannelProtocol` permutation invariance, automated solvability filtering, exact
 `ResourceLedger` accounting, and `SelfModelProbe` injection across Classes D, C, and R. Subsystem 3 finishes once
-each hypothesis H1 through H5 has reproducible ablation evidence across Level A, B, and C baselines recorded on the
+each hypothesis (`H1a`, `H1b`, and `H2` through `H5`) has reproducible ablation evidence across Level A, B, and C baselines recorded on the
 $(G, P, E, C)$ Pareto frontier.
