@@ -1,0 +1,457 @@
+{
+  "class_tier_summary": {
+    "C/high": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 30352,
+      "lg_bits_median": 30312,
+      "lg_bits_min": 30264,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.9833,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0067,
+      "tier": "high",
+      "world_class": "C"
+    },
+    "C/low": {
+      "acceptance_rate": 0.9375,
+      "accepted": 15,
+      "attempted": 16,
+      "lg_bits_max": 9808,
+      "lg_bits_median": 9760,
+      "lg_bits_min": 9720,
+      "markov_g_via_median": 0.0033,
+      "oracle_g_via_median": 0.99,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {
+        "STATIC_ABOVE_THRESHOLD": 1
+      },
+      "static_g_via_median": 0.0267,
+      "tier": "low",
+      "world_class": "C"
+    },
+    "C/medium": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 18840,
+      "lg_bits_median": 18552,
+      "lg_bits_min": 18504,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.99,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0133,
+      "tier": "medium",
+      "world_class": "C"
+    },
+    "D/high": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 9072,
+      "lg_bits_median": 8960,
+      "lg_bits_min": 8904,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.9933,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0067,
+      "tier": "high",
+      "world_class": "D"
+    },
+    "D/low": {
+      "acceptance_rate": 0.8824,
+      "accepted": 15,
+      "attempted": 17,
+      "lg_bits_max": 3968,
+      "lg_bits_median": 3936,
+      "lg_bits_min": 3896,
+      "markov_g_via_median": 0.01,
+      "oracle_g_via_median": 0.9933,
+      "random_g_via_median": 0.0133,
+      "rejection_codes": {
+        "STATIC_ABOVE_THRESHOLD": 2
+      },
+      "static_g_via_median": 0.0,
+      "tier": "low",
+      "world_class": "D"
+    },
+    "D/medium": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 6208,
+      "lg_bits_median": 6136,
+      "lg_bits_min": 6064,
+      "markov_g_via_median": 0.0033,
+      "oracle_g_via_median": 0.9933,
+      "random_g_via_median": 0.0067,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0067,
+      "tier": "medium",
+      "world_class": "D"
+    },
+    "R/high": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 6904,
+      "lg_bits_median": 6848,
+      "lg_bits_min": 6736,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.9967,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0033,
+      "tier": "high",
+      "world_class": "R"
+    },
+    "R/low": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 3152,
+      "lg_bits_median": 3120,
+      "lg_bits_min": 3096,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.9967,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0033,
+      "tier": "low",
+      "world_class": "R"
+    },
+    "R/medium": {
+      "acceptance_rate": 1.0,
+      "accepted": 15,
+      "attempted": 15,
+      "lg_bits_max": 4552,
+      "lg_bits_median": 4504,
+      "lg_bits_min": 4408,
+      "markov_g_via_median": 0.0,
+      "oracle_g_via_median": 0.9967,
+      "random_g_via_median": 0.0,
+      "rejection_codes": {},
+      "static_g_via_median": 0.0033,
+      "tier": "medium",
+      "world_class": "R"
+    }
+  },
+  "elapsed_s": 111.52,
+  "horizon": 300,
+  "lam": 0.05,
+  "probe_seeds_per_tier": 5,
+  "probe_summary": {
+    "C/high/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.001,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/high/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0015,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/high/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 0.9974,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/low/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0016,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/low/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 0.9956,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/low/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 0.9987,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/medium/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 0.999,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/medium/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0004,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "C/medium/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 0.9999,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "C"
+    },
+    "D/high/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/high/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/high/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/low/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0476,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/low/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/low/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/medium/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/medium/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "D/medium/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "D"
+    },
+    "R/high/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/high/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/high/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "high",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/low/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/low/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/low/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "low",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/medium/action_latency": {
+      "evaluated": 5,
+      "fault_type": "action_latency",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/medium/actuator_perm": {
+      "evaluated": 5,
+      "fault_type": "actuator_perm",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "R"
+    },
+    "R/medium/sensor_noise": {
+      "evaluated": 5,
+      "fault_type": "sensor_noise",
+      "pass_rate": 1.0,
+      "surprise_ratio_median": 1.0,
+      "tier": "medium",
+      "within_tolerance": 5,
+      "world_class": "R"
+    }
+  },
+  "root_seed": 20261208,
+  "sandbox_profile": {
+    "ref_markov_1step/C/medium": {
+      "agent_id": "ref_markov_1step",
+      "array_flops": 311466,
+      "peak_state_bits": 5106784,
+      "prior_bits": 14856,
+      "py_ops": 125006,
+      "terminated_by_watchdog": false,
+      "wall_ms": 1018.97,
+      "world_class": "C"
+    },
+    "ref_markov_1step/D/medium": {
+      "agent_id": "ref_markov_1step",
+      "array_flops": 1164,
+      "peak_state_bits": 5106784,
+      "prior_bits": 14856,
+      "py_ops": 73630,
+      "terminated_by_watchdog": false,
+      "wall_ms": 1544.02,
+      "world_class": "D"
+    },
+    "ref_markov_1step/R/medium": {
+      "agent_id": "ref_markov_1step",
+      "array_flops": 528,
+      "peak_state_bits": 5106784,
+      "prior_bits": 14856,
+      "py_ops": 67005,
+      "terminated_by_watchdog": false,
+      "wall_ms": 1611.99,
+      "world_class": "R"
+    },
+    "ref_random/C/medium": {
+      "agent_id": "ref_random",
+      "array_flops": 1800,
+      "peak_state_bits": 984608,
+      "prior_bits": 3736,
+      "py_ops": 28830,
+      "terminated_by_watchdog": false,
+      "wall_ms": 701.6,
+      "world_class": "C"
+    },
+    "ref_random/D/medium": {
+      "agent_id": "ref_random",
+      "array_flops": 0,
+      "peak_state_bits": 984608,
+      "prior_bits": 3736,
+      "py_ops": 16530,
+      "terminated_by_watchdog": false,
+      "wall_ms": 596.65,
+      "world_class": "D"
+    },
+    "ref_random/R/medium": {
+      "agent_id": "ref_random",
+      "array_flops": 0,
+      "peak_state_bits": 984608,
+      "prior_bits": 3736,
+      "py_ops": 16530,
+      "terminated_by_watchdog": false,
+      "wall_ms": 626.74,
+      "world_class": "R"
+    }
+  },
+  "seeds_per_tier": 15,
+  "window": 50
+}

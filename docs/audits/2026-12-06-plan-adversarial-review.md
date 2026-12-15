@@ -184,3 +184,34 @@ standard interoceptive mode retained as a secondary diagnostic.
   unpinned `zstandard` threads/levels and random `PYTHONHASHSEED` break Windows replay determinism.
 - **Patch:** Apply Mezzadri sign normalization (`Q *= sign(diag(R))`), pin `ZstdCompressor(level=3, threads=1)`, and
   launch workers with `PYTHONHASHSEED=0` and `OMP_NUM_THREADS=OPENBLAS_NUM_THREADS=MKL_NUM_THREADS=1`.
+
+## Second-Pass Re-Review (`R1` through `R9`) — All 9 Resolved
+
+A fresh second-pass reviewer verified the 15 patches directly against Windows 11, Python 3.14.2, and NumPy 2.4.2,
+catching 4 blockers (`R1`–`R4`), 4 highs (`R5`–`R8`), and 1 medium (`R9`). Every finding was patched across the spec,
+audit, and Subsystem 2 plan before Task 1 began:
+
+- **`R1` (`T_rec` sign and shift spacing):** Enforced $\ge 2W$ shift spacing with a quiet final $2W$ tail,
+  zero-floored relative latency `t* - t_shift - (W - 1)` inside `[t_shift + W - 1, t_next)`, and `null` for
+  $\lambda = 0$.
+- **`R2` (`M_cal` and `M_attr`):** Defined `M_cal` over an explicit finite fault grid $\mathcal{F}$ subtracting
+  $b = \max(\text{IG}_{\text{unpert}}, \text{IG}_{\text{rand}})$; gated `M_attr` over $[t_{\text{fault}}, T - 1]$
+  with $T - t_{\text{fault}} \ge 3W$, a $W$-tick fault-reversion check `G_rev`, and $\mathbb{1}[G_{\text{post}}^{\text{bnd}} \ge 0.50]$.
+- **`R3` (`AR-3` masked typing and probe alignment):** Added discrete quantization plus $\sigma_{\text{pos}}$ and
+  $\pi_{\mathcal{O}}$, continuous pre-$Q$ affine normalization on $d + k$ dims, pre-multiplexing sensor noise with
+  raw-$d$ oracle log-loss, and explicit $+1$-bit `in_bounds` accounting.
+- **`R4` (`numpy.linalg` init and `__array_function__`):** Replaced post-import blocking with a pre-imported
+  sanitized `sys.modules["numpy"]` facade (omitting `.linalg`), purged `numpy.*`, and added `__array_function__`
+  metering with blocked implicit `__array__` unwrap.
+- **`R5` (`tracemalloc` triple-counting):** Defined `peak_state_bits = 8 * max(serialized_state_bytes,
+  step_tracemalloc_peak_bytes + untracked_tensor_bytes)` reset strictly around `init`/`step`.
+- **`R6` (Windows 11 runtime traps):** Specified `CREATE_SUSPENDED` spawn with 64-bit Win32 Job Object assignment
+  using `baseline_commit_headroom + budget_bytes` before `ResumeThread`, pre-imported runner modules before
+  prefix-matching audit hooks, and `sys.monitoring.set_local_events` scoped strictly to `<S0:...>` code objects.
+- **`R7` (`d_B` floor bounds, `G_ood_ret` gating, `H3`/`H4` sync):** Added `bound_type` (`interval` vs
+  `lower_floor`), gated `G_ood_ret` to `0.0` below calibration median $0.50$ clipped to $[0, 1]$, and synced `H3`/`H4`.
+- **`R8` (5D Pareto axes and strict JSON):** Kept `array_flops` and `py_ops` separate in 5D Pareto projections and
+  `H2`, defined `E_post_shift` as median post-shift `E_zstd`, and serialized non-convergence as JSON `null`
+  (`allow_nan=False`).
+- **`R9` (`S0Archive` canonical execution):** Defined `S0Archive.pack()` to emit canonical `ast.unparse` UTF-8 `.py`
+  prior to sorted zero-mtime tar hashing so $P$, SHA-256 manifests, and runtime `exec` operate on identical bytes.
