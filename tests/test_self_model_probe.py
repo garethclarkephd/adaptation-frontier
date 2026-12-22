@@ -595,4 +595,28 @@ def test_class_d_discrete_surprise_calibration_granularity() -> None:
     assert misses == [], f"Class D surprise calibration misses: {misses}"
 
 
+def test_probe_filtered_channel_surprise_calibration() -> None:
+    """Filtered-oracle surprise calibration through ChannelProtocol produces finite matched ratios."""
+    window = 50
+    horizon = 300
+    t_fault = 100
+    root = SeedStream(20261226)
+    worlds = {
+        "D": DiscreteAutomataFamily.sample(tier="low", seed=11, horizon=horizon, lam=0.0, window=window),
+        "C": ContinuousControlFamily().generate(tier="low", seed=17, horizon=horizon, lam=0.0, window=window),
+        "R": RelationalRewriteFamily().generate(tier="low", seed=7, horizon=horizon, lam=0.0, window=window),
+    }
+    for cls_name, w in worlds.items():
+        ch = ChannelProtocol.from_world(w, root.child("ch", cls_name), masked_viability=True)
+        fspec = BoundaryFaultSpec(fault_type="sensor_noise", t_fault=t_fault)
+        probe = SelfModelProbe(fspec, window=window, seed_stream=root.child("probe", cls_name))
+        cal = probe.calibrate_external_shift(w, channel=ch)
+        assert math.isfinite(cal.delta_l_base)
+        assert math.isfinite(cal.delta_l_bnd) and cal.delta_l_bnd > 0.0
+        assert math.isfinite(cal.delta_l_ext) and cal.delta_l_ext > 0.0
+        assert math.isfinite(cal.surprise_ratio)
+        assert cal.within_tolerance, f"{cls_name} filtered surprise_ratio={cal.surprise_ratio:.4f}"
+
+
+
 

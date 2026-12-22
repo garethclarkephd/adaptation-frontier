@@ -69,10 +69,11 @@ def canonicalize_python_source(source: str) -> str:
 
 @dataclass(frozen=True)
 class ViabilitySpec:
-    """Homeostatic survival envelope B with interval or lower_floor scoring."""
+    """Homeostatic survival envelope B with interval or lower_floor scoring and internal v_range."""
 
     bounds: tuple[tuple[float, float], ...]
     bound_type: BoundType = "interval"
+    v_range: tuple[tuple[float, float], ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.bounds:
@@ -82,6 +83,34 @@ class ViabilitySpec:
         for idx, (low, high) in enumerate(self.bounds):
             if not (high > low):
                 raise ValueError(f"Bound {idx} requires high > low, got ({low}, {high})")
+        if self.v_range is not None:
+            if len(self.v_range) != len(self.bounds):
+                raise ValueError(
+                    f"v_range dim {len(self.v_range)} must match bounds dim {len(self.bounds)}"
+                )
+            for idx, ((vr_low, vr_high), (low, high)) in enumerate(zip(self.v_range, self.bounds)):
+                if not (vr_high > vr_low):
+                    raise ValueError(
+                        f"v_range[{idx}] requires high > low, got ({vr_low}, {vr_high})"
+                    )
+                if vr_low > low or vr_high < high:
+                    raise ValueError(
+                        f"v_range[{idx}] ({vr_low}, {vr_high}) must contain bounds ({low}, {high})"
+                    )
+
+    @property
+    def effective_v_range(self) -> tuple[tuple[float, float], ...]:
+        """Return internal clipping range containing B and initial states (never exposed to agents)."""
+        if self.v_range is not None:
+            return self.v_range
+        out: list[tuple[float, float]] = []
+        for low, high in self.bounds:
+            span = high - low
+            if self.bound_type == "lower_floor":
+                out.append((0.0 if low > 0.0 else low - span, high))
+            else:
+                out.append((low - 2.0 * span, high + 2.0 * span))
+        return tuple(out)
 
     @property
     def dim(self) -> int:
@@ -287,6 +316,9 @@ class RunRecord:
     sync_meta: SynchronousTickMetadata
     disqualified: bool = False
     audit_failure_reason: str | None = None
+    recovered: bool | None = None
+    t_rec_censored: bool = False
+    e_post_shift_censored: bool = False
 
     def to_json(self) -> str:
         return _strict_dumps(asdict(self))

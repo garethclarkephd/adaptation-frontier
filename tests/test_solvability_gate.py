@@ -30,8 +30,40 @@ from testbed.worlds.class_r import RelationalRewriteFamily
 
 
 class _MarkovSolvableDiscreteOracle(LawOracle):
+    def __init__(self) -> None:
+        self._channel: ChannelProtocol | None = None
+        self._obs_states = ((0, 1), (1, 2), (2, 3), (3, 0))
+        self._targets = (0, 2, 4, 1)
+        self._idx: int = 0
+
     def reset(self) -> None:
-        return None
+        self._idx = 0
+
+    def reset_filter(self, channel: ChannelProtocol, seed_stream: SeedStream) -> None:
+        self._channel = channel
+        self._idx = 0
+
+    def observe_initial(self, enc_obs: np.ndarray, enc_v: np.ndarray) -> None:
+        assert self._channel is not None
+        dec = tuple(int(x) for x in self._channel.decode_obs(enc_obs).tolist())
+        self._idx = self._obs_states.index(dec) if dec in self._obs_states else 0
+
+    def select_channel_action(self) -> np.ndarray | int:
+        assert self._channel is not None
+        return self._channel.encode_action(self._targets[self._idx])
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        assert self._channel is not None
+        dec = tuple(int(x) for x in self._channel.decode_obs(enc_next_obs).tolist())
+        self._idx = self._obs_states.index(dec) if dec in self._obs_states else 0
+        return float(math.log(len(self._obs_states)))
 
     def oracle_action(self, world: WorldBase) -> int:
         assert isinstance(world, _MarkovSolvableDiscreteWorld)
@@ -106,8 +138,46 @@ class _MarkovSolvableDiscreteWorld(WorldBase):
 
 
 class _MarkovSolvableContinuousOracle(LawOracle):
+    def __init__(self) -> None:
+        self._channel: ChannelProtocol | None = None
+        self._x_hat = np.zeros(2, dtype=np.float64)
+
     def reset(self) -> None:
-        return None
+        self._x_hat = np.zeros(2, dtype=np.float64)
+
+    def reset_filter(self, channel: ChannelProtocol, seed_stream: SeedStream) -> None:
+        self._channel = channel
+        self._x_hat = np.zeros(2, dtype=np.float64)
+
+    def observe_initial(self, enc_obs: np.ndarray, enc_v: np.ndarray) -> None:
+        assert self._channel is not None
+        self._x_hat = np.asarray(self._channel.decode_obs(enc_obs), dtype=np.float64).reshape(2)
+
+    def select_channel_action(self) -> np.ndarray:
+        assert self._channel is not None
+        raw_u = np.clip(-0.25 * self._x_hat, -1.0, 1.0)
+        return np.asarray(self._channel.encode_action(raw_u), dtype=np.float64)
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        assert self._channel is not None
+        u_dec = np.clip(
+            np.asarray(self._channel.decode_action(enc_action), dtype=np.float64).reshape(2),
+            -1.0,
+            1.0,
+        )
+        mu = 0.25 * self._x_hat + u_dec
+        obs_dec = np.asarray(self._channel.decode_obs(enc_next_obs), dtype=np.float64).reshape(2)
+        diff = obs_dec - mu
+        var = max(0.01**2, eps**2)
+        self._x_hat = obs_dec
+        return float(0.5 * (2.0 * math.log(2.0 * math.pi * var) + float(np.dot(diff, diff)) / var))
 
     def oracle_action(self, world: WorldBase) -> np.ndarray:
         assert isinstance(world, _MarkovSolvableContinuousWorld)
@@ -170,8 +240,37 @@ class _MarkovSolvableContinuousWorld(WorldBase):
 
 
 class _UnsolvableOracle(LawOracle):
+    def __init__(self) -> None:
+        self._channel: ChannelProtocol | None = None
+
     def reset(self) -> None:
         return None
+
+    def reset_filter(self, channel: ChannelProtocol, seed_stream: SeedStream) -> None:
+        self._channel = channel
+
+    def observe_initial(self, enc_obs: np.ndarray, enc_v: np.ndarray) -> None:
+        assert self._channel is not None
+        self._channel.decode_obs(enc_obs)
+
+    def select_channel_action(self) -> np.ndarray:
+        assert self._channel is not None
+        return np.asarray(
+            self._channel.encode_action(np.zeros(self._channel.codec.act_dim, dtype=np.float64)),
+            dtype=np.float64,
+        )
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        assert self._channel is not None
+        self._channel.decode_obs(enc_next_obs)
+        return 1.0
 
     def oracle_action(self, world: WorldBase) -> np.ndarray:
         return np.zeros(world.act_dim, dtype=np.float64)
@@ -486,4 +585,64 @@ def test_gate_rejects_corrupted_and_lossy_channel_protocols() -> None:
     rep_bad_flag = gate.evaluate(w_d, ch_bad_flag, seed_stream=root.child("eval_bad_flag"))
     assert rep_bad_flag.accepted is False
     assert FAIL_QUANTIZATION_BROKEN in rep_bad_flag.failure_codes
+
+
+def test_gate_and_diagnostic_oracle_strictly_channel_filtered() -> None:
+    from testbed.reference_agents import DiagnosticLawOracle, get_reference_agent
+    from testbed.types import S0Archive
+
+    root = SeedStream(20261225)
+    worlds = [
+        DiscreteAutomataFamily.sample(tier="medium", seed=42, horizon=220, lam=0.0, window=50),
+        ContinuousControlFamily().generate(tier="medium", seed=17, horizon=220, lam=0.0, window=50),
+        RelationalRewriteFamily().generate(tier="medium", seed=42, horizon=220, lam=0.0, window=50),
+    ]
+
+    for w in worlds:
+        ch = ChannelProtocol.from_world(w, root.child("ch", w.world_class), masked_viability=True)
+        orig_oracle = w.oracle
+
+        def _non_peeking_oracle(fn=orig_oracle):
+            orc = fn()
+
+            def _forbid(*_args, **_kwargs):
+                raise AssertionError("Live world oracle_action() peek detected!")
+
+            orc.oracle_action = _forbid  # type: ignore[method-assign]
+            return orc
+
+        w.oracle = _non_peeking_oracle  # type: ignore[method-assign]
+        g_gate = SolvabilityGate.rollout_oracle(w, ch)
+        assert g_gate >= 0.90, f"{w.world_class} gate filtered oracle G_via={g_gate:.3f}"
+
+        diag_res = DiagnosticLawOracle.evaluate(w, ch, window=50)
+        assert diag_res.g_via >= 0.90, f"{w.world_class} diagnostic filtered oracle G_via={diag_res.g_via:.3f}"
+
+    # Verify Mezzadri Q invariance with channel-filtered particle filter on Class C
+    w_c = ContinuousControlFamily().generate(tier="medium", seed=17, horizon=220, lam=0.0, window=50)
+    ar2 = DiagnosticLawOracle.check_mezzadri_q_invariance(
+        w_c, root.child("ar2"), masked_viability=True, n_rotations=3, window=50
+    )
+    assert ar2["passed"] is True
+    assert min(ar2["oracle_g_via_rotations"]) >= 0.90
+    assert ar2["max_g_via_spread"] <= 0.05
+
+    # Verify ref_markov_1step handles extended discrete masked alphabet (|O| + 256 == 272)
+    w_d_hi = DiscreteAutomataFamily.sample(tier="high", seed=11, horizon=80, lam=0.0, window=20)
+    ch_d_hi = ChannelProtocol.from_world(w_d_hi, root.child("mk_hi"), masked_viability=True)
+    spec_hi = ch_d_hi.channel_spec()
+    assert spec_hi.obs_alphabet_size == 16 + 256
+    bundle = get_reference_agent("ref_markov_1step")
+    files = S0Archive.unpack(bundle.archive.archive_bytes)
+    ns: dict[str, Any] = {}
+    exec(files["agent.py"].decode("utf-8"), ns)
+    st = ns["init"](files, spec_hi)
+    o_cur, v_cur = w_d_hi.reset()
+    enc_o, enc_v, _ = ch_d_hi.encode_obs(o_cur, v_cur)
+    for _ in range(30):
+        act, st = ns["step"](st, enc_o, enc_v, None)
+        assert 0 <= int(act) < int(spec_hi.act_alphabet_size or 8)
+        o_cur, v_cur, _ = w_d_hi.step(ch_d_hi.decode_action(int(act)))
+        enc_o, enc_v, _ = ch_d_hi.encode_obs(o_cur, v_cur)
+
 

@@ -27,7 +27,7 @@ Subsystem 3 (architectural derivations and comparative baselines) is the next ph
   eight anti-circularity requirements (`AR-1` through `AR-8`) hold `PASS` status after automated end-to-end
   verification.
 - **Subsystem 2 (Deterministic testbed under `testbed/`):** Completed and verified on Windows 11 with Python 3.14.2
-  and NumPy 2.4.2 (`py -m pytest -q`: 31 passed, zero warnings). Running `testbed.cli` twice on `configs/smoke.json`
+  and NumPy 2.4.2 (`py -m pytest -q`: 39 passed, zero warnings). Running `testbed.cli` twice on `configs/smoke.json`
   produces byte-identical `ledger.jsonl` and `pareto.json` outputs while isolating hardware timing and OS memory into
   `telemetry.jsonl`.
 - **15-seed calibration sweep:** Across 135 gated masked-viability worlds (15 seeds per tier across Classes D, C, and
@@ -44,8 +44,10 @@ D), coupled nonlinear continuous control systems with action lag (Class C), and 
 systems including a disembodied accuracy-floor preset (Class R).
 
 - **Masked-viability primary mode:** Viability coordinates are multiplexed into `o_t` before applying seeded discrete
-  bijections or Mezzadri-normalized Haar orthogonal rotations, leaving only a 1-bit `in_bounds` indicator so policies
-  cannot shortcut directly off unpermuted targets.
+  bijections over the extended alphabet $\mathcal{O} \cup \mathcal{O}_v$ ($b_v = 8$ reserved sub-alphabet for Classes
+  D and R) or Mezzadri-normalized Haar orthogonal rotations (Class C), leaving only a 1-bit `in_bounds` indicator so
+  policies cannot shortcut directly off unpermuted targets. `LawOracle` filters latent state strictly through this
+  quantized channel (exact Bayesian filtering for Classes D and R; a seeded 128-particle filter for Class C).
 - **External metering and prior accounting:** Agent code and weights are packed into a canonical zero-mtime tar
   archive (`S0Archive`) paired with an external SHA-256 `manifest.json`. Workers execute inside Win32 Job Objects with
   runtime import facades, audit hooks, metered array operations (`array_flops`), and bytecode instruction counts
@@ -63,7 +65,7 @@ Prerequisites: Windows 11 (for Win32 Job Object worker sandboxing), Python 3.14+
 NumPy `>= 2.0`, and `pytest >= 8.0`. PyTorch (`>= 2.5`) is optional and tested only when installed.
 
 ```powershell
-# Run the full Subsystem 2 verification suite (31 tests across 9 modules)
+# Run the full Subsystem 2 verification suite (39 tests across 9 modules)
 py -m pytest -q
 
 # Run the production smoke suite and verify AR-1 through AR-8 audit gates

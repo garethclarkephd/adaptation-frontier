@@ -138,9 +138,11 @@ def test_e2e_config_to_pareto_ledger_and_audit_gates(tmp_path: Path) -> None:
     assert audit_checks["AR-2"]["all_r_diag_positive"] is True
     assert audit_checks["AR-2"]["channel_decoded_oracle"] is True
 
-    # AR-3: Masked-viability primary track + standard diagnostic track + Class R disembodied k=1
+    # AR-3: Masked-viability primary track + standard diagnostic track + Class R disembodied k=1 + reserved O_v
     assert audit_checks["AR-3"]["masked_strips_bounds_and_dim"] is True
     assert audit_checks["AR-3"]["class_r_disembodied_k"] == 1
+    assert audit_checks["AR-3"]["discrete_reserved_ov_ok"] is True
+    assert audit_checks["AR-3"]["discrete_masked_slots_checked"] >= 1
 
     # AR-4 & AR-5: Negative AST probes actively executed, prior bits verified, metered compute non-zero
     assert audit_checks["AR-4"]["ast_guard_verified"] is True
@@ -160,9 +162,18 @@ def test_e2e_config_to_pareto_ledger_and_audit_gates(tmp_path: Path) -> None:
     markov_records = [r for r in records if r.agent_id == "ref_markov_1step"]
     assert any(r.array_flops > 0 for r in markov_records)
 
-    # AR-6: Dual E_raw/E_zstd convergence semantics and E_post_shift handling across D, C, R
+    # AR-6: Dual E_raw/E_zstd convergence semantics and right-censored E_post_shift across D, C, R
     assert set(audit_checks["AR-6"]["oracle_classes_checked"]) == {"D", "C", "R"}
     assert audit_checks["AR-6"]["oracle_post_shift_checked"] is True
+    assert audit_checks["AR-6"]["shifted_records_right_censored_ok"] is True
+    assert audit_checks["AR-6"]["non_recovering_shifted_records"] >= 1
+    assert audit_checks["AR-6"]["right_censored_e_post_shift_records"] >= 1
+    non_rec_shifted = [r for r in records if r.recovered is False]
+    assert len(non_rec_shifted) >= 1
+    for rec in non_rec_shifted:
+        assert rec.e_post_shift is not None and rec.e_post_shift > 0
+        assert rec.t_rec is not None and rec.t_rec >= 0.0
+        assert rec.e_post_shift_censored or rec.t_rec_censored
     for rec in records:
         assert rec.episode_bits > 0
         if rec.converged:
@@ -552,3 +563,93 @@ def test_disqualified_exclusion_channel_oracle_and_probes_hardening(tmp_path: Pa
     )
     assert m_attr == 0.0
     assert m_throttle == 0.0
+
+
+def test_e2e_ar3_reserved_ov_and_ar6_right_censored_e_post_shift(tmp_path: Path) -> None:
+    """Verify AR-3 discrete reserved sub-alphabet O_v and AR-6 right-censored E_post_shift E2E."""
+    # Direct channel check for discrete masked reserved sub-alphabet O_v
+    w_d = DiscreteAutomataFamily.generate(tier="low", seed=11, horizon=220, lam=0.10, window=50)
+    ch_d = ChannelProtocol.from_world(w_d, SeedStream(42), masked_viability=True)
+    spec_d = ch_d.channel_spec()
+    assert w_d.obs_alphabet_size is not None
+    assert spec_d.obs_alphabet_size == w_d.obs_alphabet_size + 256
+    assert spec_d.precision_bits == math.ceil(math.log2(w_d.obs_alphabet_size + 256))
+
+    # Mini shifted suite checking AR-3 O_v and AR-6 right-censored E_post_shift
+    cfg = {
+        "seed": 20261206,
+        "classes": ["D"],
+        "tiers": ["low"],
+        "seeds_per_slot": 1,
+        "include_class_r_disembodied": False,
+        "modes": [
+            {
+                "name": "masked_primary",
+                "masked_viability": True,
+                "primary": True,
+                "classes": ["D"],
+                "tiers": ["low"],
+            },
+            {
+                "name": "standard_diagnostic",
+                "masked_viability": False,
+                "primary": False,
+                "classes": ["D"],
+                "tiers": ["low"],
+            },
+        ],
+        "horizon": 220,
+        "window": 50,
+        "lam": 0.15,
+        "max_gate_attempts": 300,
+        "agents": ["ref_random"],
+        "budgets": {
+            "max_array_flops": 500000,
+            "max_py_ops": 50000,
+            "max_state_bits": 4000000,
+            "init_max_array_flops": 500000,
+            "init_max_py_ops": 50000,
+            "init_max_state_bits": 16000000,
+            "step_timeout_s": 5.0,
+            "memory_budget_bytes": 67108864,
+        },
+        "run_probes": False,
+    }
+    cfg_path = tmp_path / "ov_censored.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    summary = run_suite(cfg_path, out_dir)
+    pareto = summary["pareto"]
+
+    ar3 = pareto["audit_checks"]["AR-3"]
+    assert ar3["passed"] is True, f"AR-3 failed: {ar3}"
+    assert ar3["discrete_reserved_ov_ok"] is True
+    assert ar3["discrete_masked_slots_checked"] >= 1
+
+    ar6 = pareto["audit_checks"]["AR-6"]
+    assert ar6["passed"] is True, f"AR-6 failed: {ar6}"
+    assert ar6["shifted_slots"] >= 1
+    assert ar6["oracle_post_shift_checked"] is True
+    assert ar6["shifted_records_right_censored_ok"] is True
+    assert ar6["non_recovering_shifted_records"] >= 1
+    assert ar6["right_censored_e_post_shift_records"] >= 1
+
+    records = [
+        RunRecord.from_json(line)
+        for line in (out_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    shifted_recs = [r for r in records if r.recovered is False]
+    assert len(shifted_recs) >= 1
+    for rec in shifted_recs:
+        assert rec.e_post_shift is not None and rec.e_post_shift > 0
+        assert rec.t_rec is not None and rec.t_rec >= 0.0
+        assert rec.t_rec_censored is True
+        assert rec.e_post_shift_censored is True
+
+    sec_pts = pareto["secondary_5d"]
+    assert len(sec_pts) == 1
+    assert sec_pts[0]["agent_id"] == "ref_random"
+    assert sec_pts[0]["e_post_shift"] is not None
+    assert sec_pts[0]["e_post_shift_censored"] is True
+

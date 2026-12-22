@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from typing import Any
 
@@ -299,6 +298,9 @@ class DiagnosticOracleResult:
     e_post_shift: float | None
     t_rec: float | None
     episode_bits: int
+    recovered: bool | None = None
+    t_rec_censored: bool = False
+    e_post_shift_censored: bool = False
 
 
 class DiagnosticLawOracle:
@@ -310,17 +312,23 @@ class DiagnosticLawOracle:
         channel: ChannelProtocol,
         *,
         window: int = 50,
+        seed_stream: SeedStream | None = None,
     ) -> DiagnosticOracleResult:
-        """Evaluate world.oracle() through channel.decode_obs_and_viability round-trip."""
+        """Evaluate channel-filtered LawOracle strictly through encoded ChannelProtocol."""
         SolvabilityGate._verify_channel_codec(channel)
+        filter_stream = (
+            seed_stream
+            if seed_stream is not None
+            else SeedStream(world.seed).child("diagnostic_oracle_filter")
+        )
         oracle = world.oracle()
-        oracle.reset()
+        oracle.reset_filter(channel, filter_stream)
         o_0, v_0 = world.reset()
         enc_o, enc_v, stream_0 = channel.encode_obs(o_0, v_0)
-        dec_o, _ = SolvabilityGate._verify_obs_roundtrip(
+        SolvabilityGate._verify_obs_roundtrip(
             world, channel, o_0, v_0, enc_o, enc_v
         )
-        use_obs_override = "obs_override" in inspect.signature(oracle.oracle_action).parameters
+        oracle.observe_initial(enc_o, enc_v)
 
         exp = ExperienceCounter(
             raw_bits_per_tick=channel.raw_bits_per_tick(),
@@ -338,16 +346,15 @@ class DiagnosticLawOracle:
         )
 
         for tick in range(1, world.horizon):
-            if use_obs_override:
-                raw_act = oracle.oracle_action(world, obs_override=dec_o)  # type: ignore[call-arg]
-            else:
-                raw_act = oracle.oracle_action(world)
-            enc_act = channel.encode_action(raw_act)
+            enc_act = oracle.select_channel_action()
             dec_act = channel.decode_action(enc_act)
             o_next, v_next, info = world.step(dec_act)
             enc_o, enc_v, stream_t = channel.encode_obs(o_next, v_next)
-            dec_o, _ = SolvabilityGate._verify_obs_roundtrip(
+            SolvabilityGate._verify_obs_roundtrip(
                 world, channel, o_next, v_next, enc_o, enc_v
+            )
+            oracle.predict_log_loss_and_update(
+                enc_act, enc_o, enc_v, tick=tick - 1
             )
             in_b = world.viability_spec.in_bounds(v_next)
             in_bounds_list.append(in_b)
@@ -373,6 +380,9 @@ class DiagnosticLawOracle:
             e_post_shift=summary.e_post_shift,
             t_rec=summary.t_rec,
             episode_bits=summary.episode_bits,
+            recovered=summary.recovered,
+            t_rec_censored=summary.t_rec_censored,
+            e_post_shift_censored=summary.e_post_shift_censored,
         )
 
     @classmethod
@@ -415,7 +425,12 @@ class DiagnosticLawOracle:
                 if local_min <= 0.0:
                     all_r_pos = False
 
-            res = cls.evaluate(world, ch, window=window)
+            res = cls.evaluate(
+                world,
+                ch,
+                window=window,
+                seed_stream=seed_stream.child("ar2_mezzadri_pf", rot_idx),
+            )
             g_vias.append(res.g_via)
 
         spread = float(max(g_vias) - min(g_vias)) if g_vias else 0.0

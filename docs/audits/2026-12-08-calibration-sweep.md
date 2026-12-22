@@ -7,7 +7,7 @@ spec: docs/specs/2026-12-06-universal-intelligence-test-design.md
 
 This profile records a deterministic 15-seed calibration sweep per tier across
 all three world classes in masked-viability mode (`root_seed=20261208`, `horizon=300`,
-`window=50`, `lam=0.05`, elapsed `111.52s`). Reproduce with
+`window=50`, `lam=0.05`, elapsed `102.96s`). Reproduce with
 `py scripts/calibration_sweep.py`.
 
 ## Solvability Gate and Complexity Profile (15 Seeds per Tier)
@@ -15,8 +15,8 @@ all three world classes in masked-viability mode (`root_seed=20261208`, `horizon
 | Class/Tier | Accepted/Attempted | Rate | $L_g$ Median (Min-Max) | Oracle | Random | Static | Markov-1 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | D/low | 15/17 | 88.24% | 3936 (3896-3968) | 0.993 | 0.013 | 0.000 | 0.010 |
-| D/medium | 15/15 | 100.00% | 6136 (6064-6208) | 0.993 | 0.007 | 0.007 | 0.003 |
-| D/high | 15/15 | 100.00% | 8960 (8904-9072) | 0.993 | 0.000 | 0.007 | 0.000 |
+| D/medium | 15/15 | 100.00% | 6136 (6064-6208) | 0.987 | 0.007 | 0.007 | 0.003 |
+| D/high | 15/15 | 100.00% | 8960 (8904-9072) | 0.983 | 0.000 | 0.007 | 0.000 |
 | C/low | 15/16 | 93.75% | 9760 (9720-9808) | 0.990 | 0.000 | 0.027 | 0.003 |
 | C/medium | 15/15 | 100.00% | 18552 (18504-18840) | 0.990 | 0.000 | 0.013 | 0.000 |
 | C/high | 15/15 | 100.00% | 30312 (30264-30352) | 0.983 | 0.000 | 0.007 | 0.000 |
@@ -64,9 +64,9 @@ Evaluated 5 stationary clones per world slot across every boundary fault
 
 | Agent/Class | Prior Bits | Array FLOPs | Py Ops | Peak State Bits | Wall ms | Watchdog Kill |
 | --- | --- | --- | --- | --- | --- | --- |
-| ref_random/D | 3736 | 0 | 16530 | 984608 | 596.6 | False |
-| ref_random/C | 3736 | 1800 | 28830 | 984608 | 701.6 | False |
-| ref_random/R | 3736 | 0 | 16530 | 984608 | 626.7 | False |
-| ref_markov_1step/D | 14856 | 1164 | 73630 | 5106784 | 1544.0 | False |
-| ref_markov_1step/C | 14856 | 311466 | 125006 | 5106784 | 1019.0 | False |
-| ref_markov_1step/R | 14856 | 528 | 67005 | 5106784 | 1612.0 | False |
+| ref_random/D | 3736 | 0 | 16530 | 984608 | 574.6 | False |
+| ref_random/C | 3736 | 1800 | 28830 | 984608 | 599.1 | False |
+| ref_random/R | 3736 | 0 | 16530 | 984608 | 563.5 | False |
+| ref_markov_1step/D | 14856 | 1086 | 72006 | 5107040 | 1450.1 | False |
+| ref_markov_1step/C | 14856 | 311466 | 125006 | 5106784 | 948.2 | False |
+| ref_markov_1step/R | 14856 | 512 | 66814 | 5107040 | 1459.3 | False |

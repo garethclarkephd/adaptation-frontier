@@ -57,6 +57,10 @@ def _validate_discrete_array(
     return int_arr
 
 
+VIABILITY_QUANT_BITS = 8
+VIABILITY_QUANT_LEVELS = 1 << VIABILITY_QUANT_BITS
+
+
 class ChannelCodec:
     """Deterministic bijection, orthogonal rotation, affine scaling, and AR-3 masking codec."""
 
@@ -72,6 +76,7 @@ class ChannelCodec:
         masked_viability: bool = True,
         precision_bits: int | None = None,
         obs_affine_bounds: tuple[tuple[float, float], ...] | None = None,
+        viability_quant_bits: int = VIABILITY_QUANT_BITS,
     ) -> None:
         if obs_dim < 1:
             raise ValueError(f"obs_dim must be >= 1, got {obs_dim}")
@@ -81,6 +86,8 @@ class ChannelCodec:
             raise ValueError(f"obs_alphabet_size must be >= 2, got {obs_alphabet_size}")
         if act_alphabet_size is not None and act_alphabet_size < 2:
             raise ValueError(f"act_alphabet_size must be >= 2, got {act_alphabet_size}")
+        if viability_quant_bits < 1:
+            raise ValueError(f"viability_quant_bits must be >= 1, got {viability_quant_bits}")
         if obs_affine_bounds is not None:
             if len(obs_affine_bounds) != obs_dim:
                 raise ValueError(
@@ -98,16 +105,28 @@ class ChannelCodec:
         self.obs_alphabet_size = obs_alphabet_size
         self.act_alphabet_size = act_alphabet_size
         self.masked_viability = masked_viability
+        self.viability_quant_bits = int(viability_quant_bits)
+        self.viability_quant_levels = 1 << self.viability_quant_bits
         self.effective_obs_dim = obs_dim + viability_spec.dim if masked_viability else obs_dim
+
+        # Reserved disjoint sub-alphabet O_v for discrete masked-viability mode (42955dc spec Sec. 2)
+        if obs_alphabet_size is not None and masked_viability:
+            self.viability_alphabet_offset: int | None = obs_alphabet_size
+            self.effective_obs_alphabet_size: int | None = (
+                obs_alphabet_size + self.viability_quant_levels
+            )
+        else:
+            self.viability_alphabet_offset = None
+            self.effective_obs_alphabet_size = obs_alphabet_size
 
         if precision_bits is not None:
             if precision_bits < 1:
                 raise ValueError(f"precision_bits must be >= 1, got {precision_bits}")
             self.precision_bits = precision_bits
-        elif obs_alphabet_size is None:
+        elif self.effective_obs_alphabet_size is None:
             self.precision_bits = 16
         else:
-            self.precision_bits = max(1, math.ceil(math.log2(obs_alphabet_size)))
+            self.precision_bits = max(1, math.ceil(math.log2(self.effective_obs_alphabet_size)))
 
         # Observation transforms
         self.pi_obs: np.ndarray | None = None
@@ -121,9 +140,9 @@ class ChannelCodec:
         self.post_obs_offset: np.ndarray | None = None
         self.post_obs_scale: np.ndarray | None = None
 
-        if obs_alphabet_size is not None:
+        if self.effective_obs_alphabet_size is not None:
             obs_rng = seed_stream.child("channel", "obs_bijection").numpy_rng()
-            self.pi_obs = obs_rng.permutation(obs_alphabet_size).astype(np.int64)
+            self.pi_obs = obs_rng.permutation(self.effective_obs_alphabet_size).astype(np.int64)
             self.pi_obs_inv = np.argsort(self.pi_obs).astype(np.int64)
             if masked_viability:
                 pos_rng = seed_stream.child("channel", "pos_perm").numpy_rng()
@@ -177,7 +196,7 @@ class ChannelCodec:
                 world_class=self.world_class,
                 obs_dim=self.effective_obs_dim,
                 act_dim=self.act_dim,
-                obs_alphabet_size=self.obs_alphabet_size,
+                obs_alphabet_size=self.effective_obs_alphabet_size,
                 act_alphabet_size=self.act_alphabet_size,
                 precision_bits=self.precision_bits,
                 masked_viability=True,
@@ -203,25 +222,42 @@ class ChannelCodec:
         return self.obs_dim * self.precision_bits + self.viability_spec.dim * 16
 
     def _quantize_viability_discrete(self, raw_v: np.ndarray) -> np.ndarray:
-        assert self.obs_alphabet_size is not None
-        alphabet = self.obs_alphabet_size
+        """Clip raw_v to ViabilitySpec.v_range, quantize to 2^b_v levels, and map into reserved O_v."""
+        assert self.viability_alphabet_offset is not None
+        levels = self.viability_quant_levels
+        offset = self.viability_alphabet_offset
+        v_ranges = self.viability_spec.effective_v_range
         quantized = np.empty(self.viability_spec.dim, dtype=np.int64)
-        for idx, (low, high) in enumerate(self.viability_spec.bounds):
-            half = 0.5 * (high - low)
-            if self.viability_spec.bound_type == "lower_floor":
-                span_low = 0.0 if low > 0.0 else low - half
-                span_high = high
-            elif alphabet >= 4:
-                span_low = low - half
-                span_high = high + half
-            else:
-                span_low = low
-                span_high = high
+        for idx, (span_low, span_high) in enumerate(v_ranges):
             v_val = float(np.nan_to_num(raw_v[idx], nan=0.0, posinf=span_high, neginf=span_low))
-            scaled = (v_val - span_low) / (span_high - span_low)
-            sym = int(math.floor(scaled * alphabet))
-            quantized[idx] = max(0, min(alphabet - 1, sym))
+            v_clipped = max(span_low, min(span_high, v_val))
+            scaled = (v_clipped - span_low) / (span_high - span_low)
+            level = int(math.floor(scaled * levels))
+            level = max(0, min(levels - 1, level))
+            quantized[idx] = offset + level
         return quantized
+
+    def dequantize_viability_discrete(self, v_symbols: np.ndarray | Sequence[int]) -> np.ndarray:
+        """Map reserved sub-alphabet O_v symbols back to continuous bin centers in v_range."""
+        assert self.viability_alphabet_offset is not None
+        levels = self.viability_quant_levels
+        offset = self.viability_alphabet_offset
+        v_ranges = self.viability_spec.effective_v_range
+        syms = np.asarray(v_symbols, dtype=np.int64)
+        if syms.shape != (self.viability_spec.dim,):
+            raise ValueError(
+                f"v_symbols must have shape ({self.viability_spec.dim},), got {syms.shape}"
+            )
+        recovered = np.empty(self.viability_spec.dim, dtype=np.float64)
+        for idx, (span_low, span_high) in enumerate(v_ranges):
+            level = int(syms[idx]) - offset
+            if not (0 <= level < levels):
+                raise ValueError(
+                    f"Viability symbol {int(syms[idx])} outside reserved sub-alphabet "
+                    f"[{offset}, {offset + levels - 1}]"
+                )
+            recovered[idx] = span_low + ((level + 0.5) / levels) * (span_high - span_low)
+        return recovered
 
     def encode_obs(
         self,
@@ -238,7 +274,7 @@ class ChannelCodec:
         v_safe = np.nan_to_num(v_arr, nan=0.0, posinf=65504.0, neginf=-65504.0)
 
         if self.obs_alphabet_size is not None:
-            assert self.pi_obs is not None
+            assert self.pi_obs is not None and self.effective_obs_alphabet_size is not None
             o_int = _validate_discrete_array(raw_obs, self.obs_dim, self.obs_alphabet_size, "raw_obs")
             if self.masked_viability:
                 assert self.sigma_pos is not None
@@ -246,14 +282,14 @@ class ChannelCodec:
                 combined = np.concatenate([o_int, v_quant])
                 enc_obs = self.pi_obs[combined[self.sigma_pos]]
                 enc_viability = np.array([1.0 if in_bounds else 0.0], dtype=np.float64)
-                stream_bytes = _discrete_to_bytes(enc_obs, self.obs_alphabet_size) + (
+                stream_bytes = _discrete_to_bytes(enc_obs, self.effective_obs_alphabet_size) + (
                     b"\x01" if in_bounds else b"\x00"
                 )
             else:
                 enc_obs = self.pi_obs[o_int]
                 enc_viability = v_safe.copy()
                 stream_bytes = (
-                    _discrete_to_bytes(enc_obs, self.obs_alphabet_size)
+                    _discrete_to_bytes(enc_obs, self.effective_obs_alphabet_size)
                     + np.clip(v_safe, -65504.0, 65504.0).astype("<f2").tobytes()
                 )
             return enc_obs, enc_viability, stream_bytes
@@ -294,9 +330,9 @@ class ChannelCodec:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Invert channel observation encoding into (raw_obs, raw_or_quantized_viability)."""
         if self.obs_alphabet_size is not None:
-            assert self.pi_obs_inv is not None
+            assert self.pi_obs_inv is not None and self.effective_obs_alphabet_size is not None
             enc_int = _validate_discrete_array(
-                encoded_obs, self.effective_obs_dim, self.obs_alphabet_size, "encoded_obs"
+                encoded_obs, self.effective_obs_dim, self.effective_obs_alphabet_size, "encoded_obs"
             )
             unbijected = self.pi_obs_inv[enc_int]
             if self.masked_viability:

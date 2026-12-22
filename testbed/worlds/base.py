@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from testbed.types import CanonicalWorldAST, TierName, ViabilitySpec, WorldClass
+
+if TYPE_CHECKING:
+    from testbed.channel import ChannelProtocol
+    from testbed.rng import SeedStream
 
 
 def schedule_shifts(
@@ -33,11 +37,42 @@ def schedule_shifts(
 
 
 class LawOracle(ABC):
-    """Privileged world-law policy and raw d-dim predictive log-loss evaluator."""
+    """Privileged world-law policy and channel-filtered predictive log-loss evaluator."""
 
     @abstractmethod
     def reset(self) -> None:
         """Reset any internal oracle history before a new episode."""
+
+    @abstractmethod
+    def reset_filter(
+        self,
+        channel: ChannelProtocol,
+        seed_stream: SeedStream,
+    ) -> None:
+        """Reset channel-filtered Bayesian/particle belief state for a new episode."""
+
+    @abstractmethod
+    def observe_initial(
+        self,
+        enc_obs: np.ndarray,
+        enc_v: np.ndarray,
+    ) -> None:
+        """Condition initial filtered belief on channel-encoded (o_0, v_0)."""
+
+    @abstractmethod
+    def select_channel_action(self) -> np.ndarray | int:
+        """Select an encoded channel action strictly from current filtered belief."""
+
+    @abstractmethod
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        """Propagate belief via decoded action, score filtered predictive NLL, and condition posterior."""
 
     @abstractmethod
     def oracle_action(self, world: WorldBase) -> np.ndarray | int:
