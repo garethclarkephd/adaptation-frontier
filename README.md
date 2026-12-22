@@ -54,8 +54,8 @@ systems including a disembodied accuracy-floor preset (Class R).
   Bayesian information gain ($M_{\text{cal}}$) separately from task viability. Phenomenal consciousness (subjective
   qualia) is explicitly outside operational scoring.
 - **Deferred to Subsystem 3:** Transformer controls (`A1`, `A2`), non-transformer learnable networks (Level B),
-  non-neural and hybrid substrates (Level C), and statistical evaluation of hypotheses `H1a`, `H1b`, and `H2` through
-  `H5` have not been built yet.
+  non-neural and hybrid substrates (Level C), and statistical evaluation of the six pre-registered hypotheses (`H1a`,
+  `H1b`, and `H2` through `H5`) have not been built yet.
 
 ## Quick Start and Reproducibility
 
@@ -85,9 +85,21 @@ and OS process RSS stay segregated in `telemetry.jsonl`.
 - `testbed/` — Core schemas, canonical CBOR, deterministic RNG, `ChannelProtocol`, world families (`worlds/`), `SolvabilityGate`, `SelfModelProbe`, `ResourceLedger`, external metering, Windows sandbox runner, reference smoke agents, and CLI.
 - `configs/` — Reproducible suite configurations (`smoke.json`).
 - `scripts/` — Automation scripts (`calibration_sweep.py`).
+- `scratch/` — Prototype experiment ledger and test logs.
 - `tests/` — Deterministic unit, sandbox security, and end-to-end audit gate tests.
 
-## Licence
+## Contributing
 
-This repository is currently private and unlicensed (all rights reserved) pending publication. No `LICENSE` file is
-included yet.
+Issues, bug reports, adversarial critiques of the evaluation protocol, and pull requests are welcome. Run
+`py -m pytest -q` before opening a pull request and confirm that `testbed.cli` replays on `configs/smoke.json` stay
+byte-identical across runs.
+
+## Licence and Citation
+
+Code under `testbed/`, `scripts/`, `tests/`, and `configs/` is licensed under the MIT License
+([`LICENSE`](LICENSE)). Specifications, audits, plans, and prose documentation under `docs/`, `scratch/`, and
+`README.md` are licensed under Creative Commons Attribution 4.0 International
+([`LICENSE-DOCS`](LICENSE-DOCS)).
+
+If you reference the protocol or testbed, cite Gareth Clarke (2026), *General Intelligence: From Evaluation Protocol
+to Model Architecture*, `https://github.com/nanogareth/general-intelligence`.
