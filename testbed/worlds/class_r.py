@@ -6,13 +6,16 @@ import hashlib
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from testbed.rng import SeedStream
 from testbed.types import CanonicalWorldAST, TierName, ViabilitySpec, WorldClass
 from testbed.worlds.base import LawOracle, WorldBase, schedule_shifts
+
+if TYPE_CHECKING:
+    from testbed.channel import ChannelProtocol
 
 PRIMITIVES: tuple[str, ...] = (
     "retype_focus",
@@ -362,9 +365,209 @@ class RelationalRewriteOracle(LawOracle):
         self._spec = spec
         self._ext_shift_tick = ext_shift_tick
         self._ext_shift_intensity = float(ext_shift_intensity)
+        self._channel: ChannelProtocol | None = None
+        self._seed_stream: SeedStream | None = None
+        self._belief: dict[RelationalSnapshot, float] = {}
+        self._filter_tick: int = 0
+
+    def _initial_state_support(self) -> list[RelationalSnapshot]:
+        spec = self._spec
+        support: list[RelationalSnapshot] = []
+        for focus in range(spec.params.num_nodes):
+            for query_rel in range(spec.params.num_rels):
+                rule_idx = _select_rule_idx(0, focus, query_rel, 0, spec.params.num_rules)
+                support.append(
+                    RelationalSnapshot(
+                        tick=0,
+                        types=spec.init_types,
+                        roles=spec.init_roles,
+                        edges=spec.init_edges,
+                        focus=focus,
+                        query_rel=query_rel,
+                        latent_phase=spec.init_phase,
+                        active_regime=0,
+                        rule_idx=rule_idx,
+                    )
+                )
+        return support
 
     def reset(self) -> None:
-        """Reset oracle episode state (stateless given privileged world snapshot)."""
+        """Reset oracle episode state."""
+        self._belief.clear()
+        self._filter_tick = 0
+
+    def reset_filter(
+        self,
+        channel: ChannelProtocol,
+        seed_stream: SeedStream,
+    ) -> None:
+        self._channel = channel
+        self._seed_stream = seed_stream
+        self._belief = {}
+        self._filter_tick = 0
+
+    def observe_initial(
+        self,
+        enc_obs: np.ndarray,
+        enc_v: np.ndarray,
+    ) -> None:
+        if self._channel is None:
+            raise RuntimeError("reset_filter must be called before observe_initial")
+        dec_obs_arr = np.asarray(self._channel.decode_obs(enc_obs), dtype=np.int64).reshape(-1)
+        if dec_obs_arr.size != self._spec.obs_dim:
+            raise ValueError(
+                f"Expected decoded obs length {self._spec.obs_dim}, got {dec_obs_arr.size}"
+            )
+        dec_obs = tuple(int(x) for x in dec_obs_arr.tolist())
+        support = self._initial_state_support()
+        matches: list[RelationalSnapshot] = []
+        obs_by_state: list[tuple[int, ...]] = []
+        for snap in support:
+            o_s = tuple(
+                int(x)
+                for x in _observe_graph(
+                    self._spec, snap.types, snap.edges, snap.focus, snap.query_rel, snap.rule_idx
+                ).tolist()
+            )
+            obs_by_state.append(o_s)
+            if o_s == dec_obs:
+                matches.append(snap)
+
+        if matches:
+            inv_m = 1.0 / len(matches)
+            self._belief = {s: inv_m for s in matches}
+        else:
+            eps = 1e-4
+            k_alpha = float(self._spec.obs_alphabet_size)
+            log_match = math.log((1.0 - eps) + eps / k_alpha)
+            log_miss = math.log(eps / k_alpha)
+            log_liks: list[float] = []
+            for o_s in obs_by_state:
+                ll = 0.0
+                for j in range(self._spec.obs_dim):
+                    ll += log_match if dec_obs[j] == o_s[j] else log_miss
+                log_liks.append(ll)
+            max_ll = max(log_liks)
+            weights = [math.exp(v - max_ll) for v in log_liks]
+            total = sum(weights)
+            self._belief = {s: w / total for s, w in zip(support, weights)}
+        self._filter_tick = 0
+
+    def select_channel_action(self) -> np.ndarray | int:
+        if self._channel is None or not self._belief:
+            raise RuntimeError("observe_initial must be called before select_channel_action")
+        action_scores = [0.0] * self._spec.act_alphabet_size
+        for snap, prob in self._belief.items():
+            target, *_ = _compute_target_action(
+                self._spec,
+                snap,
+                self._ext_shift_tick,
+                self._ext_shift_intensity,
+            )
+            action_scores[target] += prob
+        best_action = int(
+            max(range(self._spec.act_alphabet_size), key=lambda a: (action_scores[a], -a))
+        )
+        return self._channel.encode_action(best_action)
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        if self._channel is None or not self._belief:
+            raise RuntimeError(
+                "observe_initial must be called before predict_log_loss_and_update"
+            )
+        eps_val = float(max(1e-12, min(0.5, eps)))
+        raw_action = _normalize_action(
+            self._channel.decode_action(enc_action), self._spec.act_alphabet_size
+        )
+        dec_obs_arr = np.asarray(
+            self._channel.decode_obs(enc_next_obs), dtype=np.int64
+        ).reshape(-1)
+        if dec_obs_arr.size != self._spec.obs_dim:
+            raise ValueError(
+                f"Expected decoded next obs length {self._spec.obs_dim}, got {dec_obs_arr.size}"
+            )
+        dec_obs = tuple(int(x) for x in dec_obs_arr.tolist())
+
+        pred_belief: dict[RelationalSnapshot, float] = {}
+        pred_obs_map: dict[RelationalSnapshot, tuple[int, ...]] = {}
+        for snap, prob in self._belief.items():
+            (
+                _correct,
+                nxt_types,
+                nxt_roles,
+                nxt_edges,
+                nxt_focus,
+                nxt_query_rel,
+                nxt_phase,
+                nxt_regime,
+                nxt_rule_idx,
+                obs_arr,
+            ) = _advance_latent_and_obs(
+                self._spec,
+                snap,
+                raw_action,
+                self._ext_shift_tick,
+                self._ext_shift_intensity,
+            )
+            nxt_snap = RelationalSnapshot(
+                tick=snap.tick + 1,
+                types=tuple(nxt_types),
+                roles=tuple(nxt_roles),
+                edges=tuple(tuple(row) for row in nxt_edges),
+                focus=nxt_focus,
+                query_rel=nxt_query_rel,
+                latent_phase=nxt_phase,
+                active_regime=nxt_regime,
+                rule_idx=nxt_rule_idx,
+            )
+            pred_belief[nxt_snap] = pred_belief.get(nxt_snap, 0.0) + prob
+            if nxt_snap not in pred_obs_map:
+                pred_obs_map[nxt_snap] = tuple(int(x) for x in obs_arr.tolist())
+
+        k_alpha = float(self._spec.obs_alphabet_size)
+        log_match = math.log((1.0 - eps_val) + eps_val / k_alpha)
+        log_miss = math.log(eps_val / k_alpha)
+
+        states_list = list(pred_belief.keys())
+        log_joints: list[float] = []
+        exact_matches: dict[RelationalSnapshot, float] = {}
+        for nxt_snap in states_list:
+            prob = pred_belief[nxt_snap]
+            p_obs = pred_obs_map[nxt_snap]
+            if p_obs == dec_obs:
+                exact_matches[nxt_snap] = prob
+            ll = 0.0
+            for j in range(self._spec.obs_dim):
+                ll += log_match if dec_obs[j] == p_obs[j] else log_miss
+            log_joints.append(math.log(max(prob, 1e-300)) + ll)
+
+        max_lj = max(log_joints)
+        lse = max_lj + math.log(sum(math.exp(v - max_lj) for v in log_joints))
+        nll = float(-lse)
+
+        if exact_matches:
+            total_m = sum(exact_matches.values())
+            self._belief = {s: p / total_m for s, p in exact_matches.items()}
+        else:
+            weights = [math.exp(v - lse) for v in log_joints]
+            total_w = sum(weights)
+            if total_w > 0.0 and math.isfinite(total_w):
+                self._belief = {
+                    s: w / total_w for s, w in zip(states_list, weights) if w > 0.0
+                }
+            else:
+                inv_n = 1.0 / len(states_list)
+                self._belief = {s: inv_n for s in states_list}
+
+        self._filter_tick = tick + 1
+        return nll
 
     def oracle_action(self, world: WorldBase) -> int:
         if not isinstance(world, RelationalRewriteWorld):
@@ -505,11 +708,13 @@ class RelationalRewriteWorld(WorldBase):
             self.viability_spec = ViabilitySpec(
                 bounds=((0.75, 1.0),),
                 bound_type="lower_floor",
+                v_range=((0.0, 1.0),),
             )
         else:
             self.viability_spec = ViabilitySpec(
                 bounds=((-1.0, 1.0), (-1.0, 1.0)),
                 bound_type="interval",
+                v_range=((-2.5, 2.5), (-2.5, 2.5)),
             )
 
         self._spec = _WorldSpec(

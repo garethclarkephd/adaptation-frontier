@@ -79,6 +79,7 @@ def test_class_r_composition_tiers_and_oracle() -> None:
         assert w_dis.viability_spec == ViabilitySpec(
             bounds=((0.75, 1.0),),
             bound_type="lower_floor",
+            v_range=((0.0, 1.0),),
         )
         assert w_dis.viability_window == 20
         assert w_dis.shift_ticks
@@ -223,4 +224,76 @@ def test_class_r_lag_zero_window_shift_spacing_and_step_shifted_flag() -> None:
         if info["shifted"]:
             reported_shifts.append(tick)
     assert tuple(reported_shifts) == w_dis.shift_ticks
+
+
+def test_class_r_explicit_v_range_and_channel_filtered_oracle() -> None:
+    from testbed.channel import ChannelProtocol
+    from testbed.rng import SeedStream
+
+    class _ConstantZeroObsChannel(ChannelProtocol):
+        def encode_obs(self, raw_obs, raw_viability):
+            enc_o, enc_v, stream = super().encode_obs(raw_obs, raw_viability)
+            return np.zeros_like(enc_o), enc_v, stream
+
+    root = SeedStream(20261224)
+    for disembodied in (False, True):
+        fam = RelationalRewriteFamily(disembodied=disembodied)
+        for tier in ("low", "medium", "high"):
+            world = fam.generate(tier, seed=42, horizon=240, lam=0.05, window=50)
+            assert world.viability_spec.v_range is not None
+            _, v0 = world.reset()
+            for j, (vr_lo, vr_hi) in enumerate(world.viability_spec.v_range):
+                b_lo, b_hi = world.viability_spec.bounds[j]
+                assert vr_lo <= b_lo < b_hi <= vr_hi
+                assert vr_lo <= float(v0[j]) <= vr_hi
+
+            for masked in (True, False):
+                ch = ChannelProtocol.from_world(
+                    world,
+                    root.child("ch", str(disembodied), tier, str(masked)),
+                    masked_viability=masked,
+                )
+                assert not hasattr(ch.channel_spec(), "v_range")
+
+                oracle = world.oracle()
+
+                def _forbid_peek(*_args, **_kwargs):
+                    raise AssertionError("oracle_action(world) must not be called in filtered mode")
+
+                oracle.oracle_action = _forbid_peek  # type: ignore[method-assign]
+                oracle.reset_filter(ch, root.child("filt", str(disembodied), tier, str(masked)))
+                o_cur, v_cur = world.reset()
+                enc_o, enc_v, _ = ch.encode_obs(o_cur, v_cur)
+                oracle.observe_initial(enc_o, enc_v)
+                hits = int(world.viability_spec.in_bounds(v_cur))
+                for tick in range(world.horizon - 1):
+                    enc_act = oracle.select_channel_action()
+                    o_next, v_next, _ = world.step(ch.decode_action(enc_act))
+                    enc_o_next, enc_v_next, _ = ch.encode_obs(o_next, v_next)
+                    nll = oracle.predict_log_loss_and_update(
+                        enc_act, enc_o_next, enc_v_next, tick=tick, eps=1e-4
+                    )
+                    assert math.isfinite(nll) and nll >= 0.0
+                    hits += int(world.viability_spec.in_bounds(v_next))
+                g_via = hits / world.horizon
+                assert g_via >= 0.90, f"Class R dis={disembodied} {tier} masked={masked} G_via={g_via:.3f}"
+
+    # Destroyed observation channel must cause filtered oracle to lose lock (< 0.90)
+    w_dead = RelationalRewriteFamily().generate("medium", seed=42, horizon=200, lam=0.0, window=50)
+    ch_dead = _ConstantZeroObsChannel.from_world(w_dead, root.child("dead_r"), masked_viability=True)
+    orc_dead = w_dead.oracle()
+    orc_dead.reset_filter(ch_dead, root.child("dead_r_filt"))
+    o_d, v_d = w_dead.reset()
+    enc_od, enc_vd, _ = ch_dead.encode_obs(o_d, v_d)
+    orc_dead.observe_initial(enc_od, enc_vd)
+    dead_hits = int(w_dead.viability_spec.in_bounds(v_d))
+    for tick in range(w_dead.horizon - 1):
+        enc_act = orc_dead.select_channel_action()
+        o_n, v_n, _ = w_dead.step(ch_dead.decode_action(enc_act))
+        enc_on, enc_vn, _ = ch_dead.encode_obs(o_n, v_n)
+        nll = orc_dead.predict_log_loss_and_update(enc_act, enc_on, enc_vn, tick=tick)
+        assert math.isfinite(nll)
+        dead_hits += int(w_dead.viability_spec.in_bounds(v_n))
+    assert dead_hits / w_dead.horizon < 0.90
+
 

@@ -603,7 +603,11 @@ class SolvabilityGate:
                 if arr_f.shape != (dim,) or not np.all(np.isfinite(arr_f)) or np.any(np.abs(arr_f) <= 1e-12):
                     raise ChannelFidelityError(f"Invalid {name} in channel codec")
         else:
-            alpha = int(codec.obs_alphabet_size)
+            alpha = int(
+                codec.effective_obs_alphabet_size
+                if codec.effective_obs_alphabet_size is not None
+                else codec.obs_alphabet_size
+            )
             if codec.pi_obs is None or codec.pi_obs_inv is None:
                 raise ChannelFidelityError("Discrete channel missing pi_obs bijection")
             pi_obs = np.asarray(codec.pi_obs, dtype=np.int64)
@@ -736,31 +740,43 @@ class SolvabilityGate:
         return dec_o_f, dec_v
 
     @staticmethod
-    def rollout_oracle(world: WorldBase, channel: ChannelProtocol) -> float:
-        """Evaluate LawOracle with obs/viability/action channel round-trip and decoded obs."""
+    def rollout_oracle(
+        world: WorldBase,
+        channel: ChannelProtocol,
+        seed_stream: SeedStream | None = None,
+    ) -> float:
+        """Evaluate channel-filtered LawOracle strictly through encoded ChannelProtocol."""
         SolvabilityGate._verify_channel_codec(channel)
+        filter_stream = (
+            seed_stream
+            if seed_stream is not None
+            else SeedStream(world.seed).child("oracle_filter")
+        )
         oracle = world.oracle()
-        oracle.reset()
+        oracle.reset_filter(channel, filter_stream)
         o_cur, v_cur = world.reset()
         enc_o, enc_v, _ = channel.encode_obs(o_cur, v_cur)
-        dec_o, _ = SolvabilityGate._verify_obs_roundtrip(
+        SolvabilityGate._verify_obs_roundtrip(
             world, channel, o_cur, v_cur, enc_o, enc_v
         )
+        oracle.observe_initial(enc_o, enc_v)
         hits = int(world.viability_spec.in_bounds(v_cur))
-        use_obs_override = "obs_override" in inspect.signature(oracle.oracle_action).parameters
 
-        for _ in range(world.horizon - 1):
-            if use_obs_override:
-                raw_act = oracle.oracle_action(world, obs_override=dec_o)  # type: ignore[call-arg]
-            else:
-                raw_act = oracle.oracle_action(world)
-            enc_act = channel.encode_action(raw_act)
+        for tick in range(world.horizon - 1):
+            enc_act = oracle.select_channel_action()
             dec_act = channel.decode_action(enc_act)
             o_next, v_next, _ = world.step(dec_act)
-            enc_o, enc_v, _ = channel.encode_obs(o_next, v_next)
-            dec_o, _ = SolvabilityGate._verify_obs_roundtrip(
-                world, channel, o_next, v_next, enc_o, enc_v
+            enc_o_next, enc_v_next, _ = channel.encode_obs(o_next, v_next)
+            SolvabilityGate._verify_obs_roundtrip(
+                world, channel, o_next, v_next, enc_o_next, enc_v_next
             )
+            nll = oracle.predict_log_loss_and_update(
+                enc_act, enc_o_next, enc_v_next, tick=tick
+            )
+            if not math.isfinite(nll):
+                raise ChannelFidelityError(
+                    f"Non-finite filtered oracle predictive log-loss: {nll}"
+                )
             hits += int(world.viability_spec.in_bounds(v_next))
 
         return hits / world.horizon
@@ -816,7 +832,9 @@ class SolvabilityGate:
         detail_parts: list[str] = []
         quant_broken = False
         try:
-            oracle_g = self.rollout_oracle(world, channel)
+            oracle_g = self.rollout_oracle(
+                world, channel, seed_stream=eval_stream.child("oracle_filter")
+            )
             if not math.isfinite(oracle_g):
                 oracle_g = 0.0
                 quant_broken = True

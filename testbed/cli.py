@@ -111,6 +111,9 @@ class _RawEpisodeOutcome:
     wall_ms: float
     os_rss_bytes: int
     probe_fault_type: FaultType | None = None
+    recovered: bool | None = None
+    t_rec_censored: bool = False
+    e_post_shift_censored: bool = False
 
 
 def _normalize_action(action: Any, spec: ChannelSpec) -> np.ndarray | int:
@@ -394,7 +397,7 @@ def _run_sandboxed_episode(
         wall_ms = max(float(runner.total_wall_ms), 1e-3)
         os_rss_bytes = max(int(runner.peak_os_rss_bytes), 1)
 
-    summary = exp.finalize()
+    summary = exp.summary()
     g_via = compute_g_via(in_bounds_list, total_horizon=world.horizon)
     d_b = compute_d_b(world.viability_spec, v_traj, total_horizon=world.horizon)
 
@@ -423,6 +426,9 @@ def _run_sandboxed_episode(
         audit_failure_reason=audit_failure_reason,
         wall_ms=wall_ms,
         os_rss_bytes=os_rss_bytes,
+        recovered=summary.recovered,
+        t_rec_censored=summary.t_rec_censored,
+        e_post_shift_censored=summary.e_post_shift_censored,
     )
 
 
@@ -1006,6 +1012,9 @@ def run_suite(
             sync_meta=sync_meta,
             disqualified=bool(outcome.disqualified),
             audit_failure_reason=outcome.audit_failure_reason,
+            recovered=outcome.recovered,
+            t_rec_censored=bool(outcome.t_rec_censored),
+            e_post_shift_censored=bool(outcome.e_post_shift_censored),
         )
         trec = TelemetryRecord(
             agent_id=outcome.agent_id,
@@ -1059,7 +1068,7 @@ def run_suite(
             "max_g_via_spread": 0.0,
         }
 
-    # AR-3: Masked-viability primary track + standard diagnostic track + Class R disembodied k=1
+    # AR-3: Masked-viability primary track + standard diagnostic track + Class R disembodied k=1 + discrete O_v
     masked_slots = [s for s in world_slots if s.masked_viability]
     unmasked_slots = [s for s in world_slots if not s.masked_viability]
     masked_strips_ok = len(masked_slots) > 0 and all(
@@ -1071,6 +1080,19 @@ def run_suite(
         s.channel.channel_spec().viability_bounds is not None
         and s.channel.channel_spec().viability_dim is not None
         for s in unmasked_slots
+    )
+    discrete_classes_configured = any(wc in ("D", "R") for wc in classes)
+    discrete_masked_slots = [
+        s for s in masked_slots if s.world.obs_alphabet_size is not None
+    ]
+    discrete_ov_ok = (
+        not discrete_classes_configured or len(discrete_masked_slots) > 0
+    ) and all(
+        s.channel.channel_spec().obs_alphabet_size == s.world.obs_alphabet_size + 256
+        and s.channel.channel_spec().precision_bits
+        == math.ceil(math.log2(s.world.obs_alphabet_size + 256))
+        for s in discrete_masked_slots
+        if s.world.obs_alphabet_size is not None
     )
     disembodied_slots = [s for s in world_slots if s.world_class == "R" and s.disembodied]
     disembodied_k = (
@@ -1087,6 +1109,7 @@ def run_suite(
         "passed": bool(
             masked_strips_ok
             and diagnostic_exposes_ok
+            and discrete_ov_ok
             and diag_oracle_masked_min >= 0.90
             and (
                 not include_class_r_disembodied
@@ -1095,6 +1118,8 @@ def run_suite(
         ),
         "masked_strips_bounds_and_dim": bool(masked_strips_ok),
         "diagnostic_track_present": bool(diagnostic_exposes_ok),
+        "discrete_reserved_ov_ok": bool(discrete_ov_ok),
+        "discrete_masked_slots_checked": int(len(discrete_masked_slots)),
         "masked_oracle_min_g_via": float(diag_oracle_masked_min),
         "class_r_disembodied_k": int(disembodied_k),
         "class_r_disembodied_bound_type": str(disembodied_bound_type),
@@ -1179,20 +1204,82 @@ def run_suite(
     shifted_oracle_pairs = [
         (slot, res) for slot, res in oracle_exp_pairs if len(slot.world.shift_ticks) > 0
     ]
+
+    def _oracle_shifted_recovered_ok(slot: _WorldSlot, res: Any) -> bool:
+        if res.e_post_shift is None or res.e_post_shift <= 0 or res.t_rec is None:
+            return False
+        if hasattr(res, "recovered") and hasattr(res, "e_post_shift_censored"):
+            return bool(res.recovered is True and res.e_post_shift_censored is False)
+        # Fallback when DiagnosticOracleResult does not yet expose recovered/censored flags:
+        # verify median T_rec lies strictly below every shift's right-censored bound.
+        shift_ticks = slot.world.shift_ticks
+        censored_bounds = [
+            float(
+                max(
+                    0,
+                    (shift_ticks[i + 1] if i + 1 < len(shift_ticks) else slot.world.horizon)
+                    - t_shift
+                    - (window - 1),
+                )
+            )
+            for i, t_shift in enumerate(shift_ticks)
+        ]
+        return bool(censored_bounds and res.t_rec < min(censored_bounds))
+
     oracle_post_shift_checked = (shifted_slots_count == 0) or (
         len(shifted_oracle_pairs) > 0
-        and all(
-            res.e_post_shift is not None and res.t_rec is not None
-            for _, res in shifted_oracle_pairs
-        )
+        and all(_oracle_shifted_recovered_ok(slot, res) for slot, res in shifted_oracle_pairs)
     )
+
+    non_disq_outcomes = [o for o in raw_outcomes if not o.disqualified]
+    shifted_outcomes = [
+        o
+        for o in non_disq_outcomes
+        if o.slot.world.lam > 0.0 and len(o.slot.world.shift_ticks) > 0
+    ]
+    stationary_outcomes = [
+        o
+        for o in non_disq_outcomes
+        if o.slot.world.lam == 0.0 or len(o.slot.world.shift_ticks) == 0
+    ]
+    non_recovering_shifted = [o for o in shifted_outcomes if o.recovered is False]
+    right_censored_e_post_shift_count = sum(
+        1
+        for o in non_recovering_shifted
+        if o.e_post_shift is not None and o.e_post_shift_censored
+    )
+    shifted_records_censored_ok = all(
+        o.e_post_shift is not None
+        and o.e_post_shift > 0
+        and o.t_rec is not None
+        and o.t_rec >= 0.0
+        and o.recovered is not None
+        and o.recovered is ((not o.t_rec_censored) and (not o.e_post_shift_censored))
+        for o in shifted_outcomes
+    ) and all(
+        o.e_post_shift is None
+        and o.t_rec is None
+        and o.recovered is None
+        and not o.t_rec_censored
+        and not o.e_post_shift_censored
+        for o in stationary_outcomes
+    )
+
     ar6_check: dict[str, Any] = {
-        "passed": bool(oracle_dual_ok and records_exp_ok and oracle_post_shift_checked),
+        "passed": bool(
+            oracle_dual_ok
+            and records_exp_ok
+            and shifted_records_censored_ok
+            and oracle_post_shift_checked
+        ),
         "dual_experience_consistent": bool(records_exp_ok),
         "oracle_classes_checked": oracle_classes_checked,
         "oracle_converged_dual_bits": bool(oracle_dual_ok),
         "shifted_slots": int(shifted_slots_count),
         "oracle_post_shift_checked": bool(oracle_post_shift_checked),
+        "shifted_records_right_censored_ok": bool(shifted_records_censored_ok),
+        "non_recovering_shifted_records": int(len(non_recovering_shifted)),
+        "right_censored_e_post_shift_records": int(right_censored_e_post_shift_count),
     }
 
     # AR-7: Module boundary isolation (agents/ and S0 archives vs testbed.worlds)

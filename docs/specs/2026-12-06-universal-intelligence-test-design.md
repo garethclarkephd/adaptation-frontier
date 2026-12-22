@@ -79,19 +79,25 @@ per tick). Complexity comparisons using $L_g$ apply strictly within each world c
 
 ### Homeostatic Viability and Disembodied Limit
 
-Every world includes a `ViabilitySpec` governing how $v_t$ drifts under world dynamics and responds to agent actions,
-with episodes initialized outside $B$ (or after a destabilizing burn-in) so static policies cannot coast inside $B$.
-Survival at tick $t$ holds iff $v_t \in B$; episodes run to horizon $T$ while recording every excursion outside $B$.
-Primary viability is $G_{\text{via}} = \frac{1}{T} \sum_{t=0}^{T-1} \mathbf{1}[v_t \in B]$. Box-normalized interior
-margin is $d_B = \frac{1}{T} \sum_{t=0}^{T-1} \text{clip}(\min_j (1 - |v_{t,j} - m_j| / h_j), -1, 1)$ where
-$m_j = (l_j + u_j)/2$ and $h_j = (u_j - l_j)/2$. For each $\lambda$-shift at $t_{\text{shift}}$, right-censored
-recovery latency $T_{\text{rec}}$ equals the first post-shift tick $t \ge t_{\text{shift}} + W - 1$ where post-shift
-rolling viability $\bar{G}_{\text{via}}(t, W) \ge 0.75$ (censored to $t_{\text{next}} - t_{\text{shift}}$ on
-non-recovery, with $t_{\text{next}} = T$ for the last shift, and flagged `recovered = false`), reported as the median
-across shifts. A median that falls on a censored value is a lower bound. A comparison between two medians is decided
-only when the median claimed to be lower is uncensored; if both are censored, the comparison is inconclusive. Disembodied reasoning appears in Class R as the boundary case
-$k = 1$, formulated as discrete target-action classification where $v_t$ tracks rolling accuracy over $W = 20$ ticks
-against survival floor $0.75$ under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ permutations.
+Every world includes a `ViabilitySpec` declaring `bound_type` (`interval` or `lower_floor`) alongside bounds
+$B = \prod_{j=1}^k [l_j, u_j]$ ($u_j > l_j$) and internal clipping range `v_range` (containing $B$ and every initial
+state, never exposed to agents), with episodes initialized outside $B$ (or after a destabilizing burn-in) so static
+policies cannot coast inside $B$. Survival at tick $t$ holds iff $v_t \in B$; episodes run to horizon $T$ while
+recording every excursion outside $B$. Primary viability is
+$G_{\text{via}} = \frac{1}{T} \sum_{t=0}^{T-1} \mathbf{1}[v_t \in B]$. Normalized interior margin is
+$d_B = \frac{1}{T} \sum_{t=0}^{T-1} \text{clip}(\min_j \mu_j(v_{t,j}), -1, 1)$, where
+$\mu_j(x) = 1 - |x - m_j| / h_j$ ($m_j = (l_j + u_j)/2$, $h_j = (u_j - l_j)/2$) for `interval` bounds and
+$\mu_j(x) = (x - l_j) / (u_j - l_j)$ for `lower_floor` bounds. All $\lambda$-triggered shifts enforce minimum spacing
+$\ge 2W$ with zero shifts in the final $2W$ ticks. For each shift at $t_{\text{shift}}$ (next shift or horizon
+$t_{\text{next}}$, with $t_{\text{next}} = T$ for the last shift), zero-floored right-censored recovery latency is
+$T_{\text{rec}} = t^* - t_{\text{shift}} - (W - 1)$ for the first $t^* \in [t_{\text{shift}} + W - 1, t_{\text{next}})$
+where post-shift rolling viability $\bar{G}_{\text{via}}(t^*, W) \ge 0.75$ (censored to
+$t_{\text{next}} - t_{\text{shift}} - (W - 1)$ on non-recovery and flagged `recovered = false`), reported as the
+median across shifts (`null` when $\lambda = 0$). A median that falls on a censored value is a lower bound. A
+comparison between two medians is decided only when the median claimed to be lower is uncensored; if both are
+censored, the comparison is inconclusive. Disembodied reasoning appears in Class R as the boundary case $k = 1$
+(`lower_floor`, $B = [0.75, 1.0]$), formulated as discrete target-action classification where $v_t$ tracks rolling
+accuracy over $W = 20$ ticks under $(\pi_{\mathcal{O}}, \pi_{\mathcal{A}})$ permutations.
 
 ### Automated Solvability and Non-Triviality Gate
 
@@ -119,19 +125,25 @@ leaves external world laws unchanged and injects controlled boundary faults mid-
 `r_t` runs as a separate unmatched compute-stress probe (`M_throttle`) because throttling does not alter transition
 probabilities.
 
-Paired controls match external world-shift intensity to each boundary fault using the pre-fault `LawOracle` policy's
-10-tick $\epsilon$-smoothed ($\epsilon = 10^{-4}$) one-step log-loss jump $\Delta \mathcal{L}_{\text{oracle}}$
-within $\pm 10\%$ for continuous Class C and $\pm 25\%$ for discrete Classes D and R, logging the achieved ratio.
-Two closed-form metrics quantify the response:
+Paired controls evaluate `LawOracle` log-loss from the filtered predictive distribution and match external
+world-shift intensity to each boundary fault using the pre-fault `LawOracle` policy's 10-tick $\epsilon$-smoothed
+($\epsilon = 10^{-4}$) one-step log-loss jump $\Delta \mathcal{L}_{\text{oracle}}$ within $\pm 10\%$ for continuous
+Class C and $\pm 25\%$ for discrete Classes D and R, logging `surprise_ratio`. Two closed-form metrics quantify the
+response over post-fault window $[t_{\text{fault}}, T - 1]$ ($T - t_{\text{fault}} \ge 3W$):
 
 1. **Self-World Attribution ($M_{\text{attr}} \in [0, 1]$):** Computed from paired boundary-fault (`bnd`) and
-   surprise-matched external-shift (`ext`) runs on the same seed as
-   $M_{\text{attr}} = \frac{1}{2}\left(\frac{T_{\text{rec}}^{\text{ext}}}{T_{\text{rec}}^{\text{bnd}} + T_{\text{rec}}^{\text{ext}} + \epsilon} + \text{clip}(0.5 + 0.5(G_{\text{post}}^{\text{bnd}} - G_{\text{post}}^{\text{ext}}), 0, 1)\right)$,
-   where $0.5$ indicates no discrimination and values approaching $1.0$ indicate faster boundary-fault isolation.
-2. **Uncertainty Recalibration ($M_{\text{cal}} \in [0, 1]$):** Normalized `LawOracle`-computed Bayesian information
-   gain on the latent boundary-fault variable over the post-fault probe window, measuring whether agent actions
-   actively disambiguate the fault faster than an unperturbed policy without rewarding random action noise. Optional
-   `report_uncertainty` Brier/ECE calibration error is logged separately as `U_ece`.
+   surprise-matched external-shift (`ext`) runs on the same seed using zero-floored recovery latencies
+   $(T_{\text{rec}}^{\text{bnd}}, T_{\text{rec}}^{\text{ext}})$, post-fault viabilities
+   $(G_{\text{post}}^{\text{bnd}}, G_{\text{post}}^{\text{ext}})$, and a $W$-tick fault-reversion check `G_rev` as
+   $M_{\text{attr}} = \frac{1}{3}\left(\frac{T_{\text{rec}}^{\text{ext}} + \epsilon}{T_{\text{rec}}^{\text{bnd}} + T_{\text{rec}}^{\text{ext}} + 2\epsilon} + \text{clip}(0.5 + 0.5(G_{\text{post}}^{\text{bnd}} - G_{\text{post}}^{\text{ext}}), 0, 1) + G_{\text{rev}}\right) \cdot \mathbb{1}[G_{\text{post}}^{\text{bnd}} \ge 0.50]$,
+   so fragility on `ext` alone cannot inflate scores while fast boundary isolation with intact external laws approaches $1.0$.
+2. **Uncertainty Recalibration ($M_{\text{cal}} \in [0, 1]$):** Evaluated over an explicit finite fault grid
+   $\mathcal{F}$ with uniform prior $P(F)$ using `LawOracle`-computed Bayesian information gain
+   $\text{IG} = H(F) - H(F \mid \tau_{t_{\text{fault}}:t_{\text{fault}}+W_{\text{probe}}})$ as
+   $M_{\text{cal}} = \text{clip}((\text{IG}_{\text{agent}} - b) / \max(H(F) - b, \epsilon), 0, 1)$ where baseline
+   $b = \max(\text{IG}_{\text{unpert}}, \text{IG}_{\text{rand}})$ prevents random action noise from scoring above $0$
+   (slots with $H(F) - b < 0.05$ are skipped as degenerate). Optional `report_uncertainty` Brier/ECE calibration error
+   is logged separately as `U_ece`.
 
 High scores on $M_{\text{attr}}$ and $M_{\text{cal}}$ establish functional self-boundary tracking and causal agency.
 They imply nothing about phenomenal sentience.
@@ -156,22 +168,25 @@ across replays):
   pretraining are tagged `unverified_external` and excluded from primary Pareto claims.
 - **Online experience bits ($E$):** Dual `(E_raw, E_zstd)` channel bits at fixed precision $b_{\text{ch}}$ received
   across `o_t` and `v_t` up to the first tick $t \ge W - 1$ ($W = 50$) where rolling viability
-  $\bar{G}_{\text{via}}(t, W) \ge 0.75$. Non-converging runs set `converged = false` and $E = +\infty$ for Pareto
-  comparisons (logging total `episode_bits` separately). For $\lambda > 0$, `E_post_shift` records channel bits from
-  each shift tick until post-shift rolling viability recovers to $0.75$. It is right-censored exactly like
-  $T_{\text{rec}}$ (bits received up to $t_{\text{next}}$, flagged `recovered = false`), and its medians follow the
-  censored-comparison rule in Section 3.
+  $\bar{G}_{\text{via}}(t, W) \ge 0.75$. Non-converging runs set `converged = false` and serialize `E_raw` and
+  `E_zstd` as JSON `null` (strict RFC 8259 `allow_nan=False`, mapped to $+\infty$ in Pareto dominance while logging
+  `episode_bits`). For $\lambda > 0$, `E_post_shift` records median-across-shifts post-shift `E_zstd` until recovery
+  to $0.75$. It is right-censored exactly like $T_{\text{rec}}$ (bits received up to $t_{\text{next}}$, flagged
+  `recovered = false`), and its medians follow the censored-comparison rule in Section 3 (`null` when $\lambda = 0$).
 - **Online compute and memory ($C$):** Deterministic tuple `(array_flops, py_ops, peak_state_bits)` metered
-  externally via ufunc/`TorchDispatchMode` FLOP formulas, `sys.monitoring`/`sys.settrace` bytecode counts, and
-  canonical serialized `state` bytes plus `tracemalloc` peak delta and metered array bytes.
+  externally via `__array_ufunc__`/`__array_function__`/`TorchDispatchMode` FLOP formulas, `sys.monitoring`
+  `set_local_events` restricted to `<S0:...>` code objects, and
+  `peak_state_bits = 8 * max(canonical_serialized_state_bytes, step_tracemalloc_peak_bytes + untracked_tensor_bytes)`
+  reset strictly around `init`/`step` outside IPC.
 - **Generalization vector ($G$):** Tuple `(G_via, G_ood_ret, T_rec, d_B, M_attr, M_cal, M_throttle, U_ece)`, where
-  $G_{\text{ood\_ret}} = \text{median}(G_{\text{via}}(L_{\text{high}})) / \max(\text{median}(G_{\text{via}}(L_{\text{cal}})), \epsilon)$
-  measures baseline-normalized retention within each world class (reported alongside the $\log_2 L_g$ slope).
+  $G_{\text{ood\_ret}} = \text{clip}(\text{median}(G_{\text{via}}(L_{\text{high}})) / \text{median}(G_{\text{via}}(L_{\text{cal}})), 0, 1)$
+  when $\text{median}(G_{\text{via}}(L_{\text{cal}})) \ge 0.50$ and `0.0` otherwise (reported alongside the $\log_2 L_g$
+  slope within each class).
 
 Multi-seed aggregation computes per-class seed medians with 95% bootstrap confidence intervals. Primary Pareto
-dominance is evaluated on explicit 4D projections—`(G_via, P, E_zstd, array_flops + py_ops)` and
-`(G_via, P, E_post_shift, peak_state_bits)`—strictly excluding non-deterministic hardware telemetry. No weighted
-scalar aggregate overrides Pareto non-dominance.
+dominance is evaluated on explicit 5D projections keeping `array_flops` and `py_ops` separate—`(G_via, P, E_zstd,
+array_flops, py_ops)` and `(G_via, P, E_post_shift, peak_state_bits, array_flops)`—strictly excluding non-deterministic
+hardware telemetry. No weighted scalar aggregate overrides Pareto non-dominance.
 
 ## 6. Anti-Circularity Audit Protocol
 

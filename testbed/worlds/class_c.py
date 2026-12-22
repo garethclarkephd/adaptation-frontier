@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from testbed.rng import SeedStream
 from testbed.types import CanonicalWorldAST, TierName, ViabilitySpec, WorldClass
 from testbed.worlds.base import LawOracle, WorldBase, schedule_shifts
+
+if TYPE_CHECKING:
+    from testbed.channel import ChannelProtocol
 
 _ACTION_LIMIT = 1.0
 _SHIFT_WINDOW = 50
@@ -171,15 +174,233 @@ def _regime_to_dict(reg: ContinuousRegime) -> dict[str, Any]:
 
 
 class ContinuousControlOracle(LawOracle):
-    """Privileged predictive LQR controller and raw d-dim Gaussian log-loss evaluator."""
+    """Privileged predictive LQR controller and particle-filtered Gaussian log-loss evaluator."""
 
-    def __init__(self, world: ContinuousControlWorld) -> None:
+    DEFAULT_NUM_PARTICLES: int = 128
+
+    def __init__(
+        self,
+        world: ContinuousControlWorld,
+        num_particles: int = DEFAULT_NUM_PARTICLES,
+    ) -> None:
+        if num_particles < 1:
+            raise ValueError(f"num_particles must be >= 1, got {num_particles}")
         self._world = world
+        self.num_particles = int(num_particles)
         self._action_history: dict[int, np.ndarray] = {}
         self._riccati_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._channel: ChannelProtocol | None = None
+        self._pf_rng: np.random.Generator | None = None
+        self._particles: np.ndarray | None = None
+        self._log_weights: np.ndarray | None = None
+        self._filter_lag_buffer: list[np.ndarray] = []
+        self._filter_tick: int = 0
+        self._sigma_quant: float = 2.5e-3
 
     def reset(self) -> None:
         self._action_history.clear()
+        self._particles = None
+        self._log_weights = None
+        self._filter_lag_buffer = [
+            np.zeros(self._world.act_dim, dtype=np.float64)
+            for _ in range(self._world.lag_ticks)
+        ]
+        self._filter_tick = 0
+
+    def _estimate_sigma_quant(self, channel: ChannelProtocol) -> float:
+        codec = getattr(channel, "codec", None)
+        if codec is not None and codec.pre_obs_scale is not None and codec.post_obs_scale is not None:
+            pre_s = np.abs(np.asarray(codec.pre_obs_scale[: self._world.obs_dim], dtype=np.float64))
+            post_s = np.maximum(
+                np.abs(np.asarray(codec.post_obs_scale[: self._world.obs_dim], dtype=np.float64)),
+                1e-6,
+            )
+            ratio = float(np.mean(pre_s / post_s))
+            if math.isfinite(ratio) and ratio > 0.0:
+                return max(1e-3, 2.5e-3 * ratio)
+        return 2.5e-3
+
+    def reset_filter(
+        self,
+        channel: ChannelProtocol,
+        seed_stream: SeedStream,
+    ) -> None:
+        self._channel = channel
+        self._pf_rng = seed_stream.child("class_c", "particle_filter").numpy_rng()
+        self._particles = None
+        self._log_weights = None
+        self._filter_lag_buffer = [
+            np.zeros(self._world.act_dim, dtype=np.float64)
+            for _ in range(self._world.lag_ticks)
+        ]
+        self._filter_tick = 0
+        self._sigma_quant = self._estimate_sigma_quant(channel)
+
+    def observe_initial(
+        self,
+        enc_obs: np.ndarray,
+        enc_v: np.ndarray,
+    ) -> None:
+        if self._channel is None or self._pf_rng is None:
+            raise RuntimeError("reset_filter must be called before observe_initial")
+        o_dec, _ = self._channel.decode_obs_and_viability(enc_obs)
+        o_dec_f = np.nan_to_num(
+            np.asarray(o_dec, dtype=np.float64).reshape(self._world.obs_dim),
+            nan=0.0,
+            posinf=1e3,
+            neginf=-1e3,
+        )
+        n = self.num_particles
+        d = self._world.obs_dim
+        init_std = max(self._sigma_quant, 0.005)
+        self._particles = o_dec_f[None, :] + self._pf_rng.normal(0.0, init_std, size=(n, d))
+        self._log_weights = np.full(n, -math.log(n), dtype=np.float64)
+        self._filter_lag_buffer = [
+            np.zeros(self._world.act_dim, dtype=np.float64)
+            for _ in range(self._world.lag_ticks)
+        ]
+        self._filter_tick = 0
+
+    def _compute_control(
+        self,
+        x_est: np.ndarray,
+        lag_buffer: list[np.ndarray],
+        tick: int,
+    ) -> np.ndarray:
+        x_hat = np.asarray(x_est, dtype=np.float64).reshape(self._world.obs_dim).copy()
+        if not np.all(np.isfinite(x_hat)) or float(np.max(np.abs(x_hat))) > 1e6:
+            return np.zeros(self._world.act_dim, dtype=np.float64)
+
+        lag = self._world.lag_ticks
+        for offset in range(lag):
+            u_pending = lag_buffer[offset]
+            reg_step = self._world.regime_at(tick + offset)
+            x_hat = (
+                reg_step.A @ x_hat
+                + np.tanh(reg_step.W @ x_hat)
+                + reg_step.B @ u_pending
+                + reg_step.drift
+            )
+            if not np.all(np.isfinite(x_hat)) or float(np.max(np.abs(x_hat))) > 1e6:
+                return np.zeros(self._world.act_dim, dtype=np.float64)
+
+        eff_tick = tick + lag
+        reg_idx = self._world.regime_index_at(eff_tick)
+        reg_eff = self._world.regime_at(eff_tick)
+        p_mat, r_cost = self._cost_to_go(reg_idx, reg_eff)
+        f_hat = reg_eff.A @ x_hat + np.tanh(reg_eff.W @ x_hat) + reg_eff.drift
+        bt_p = reg_eff.B.T @ p_mat
+        gram = r_cost + bt_p @ reg_eff.B
+        u_opt = -np.linalg.solve(gram, bt_p @ f_hat)
+        return np.clip(u_opt, -_ACTION_LIMIT, _ACTION_LIMIT).astype(np.float64, copy=False)
+
+    def select_channel_action(self) -> np.ndarray:
+        if self._channel is None or self._particles is None or self._log_weights is None:
+            raise RuntimeError("observe_initial must be called before select_channel_action")
+        weights = np.exp(self._log_weights)
+        w_sum = float(np.sum(weights))
+        if w_sum <= 0.0 or not math.isfinite(w_sum):
+            weights = np.full(self.num_particles, 1.0 / self.num_particles, dtype=np.float64)
+        else:
+            weights = weights / w_sum
+        x_hat = np.asarray(weights @ self._particles, dtype=np.float64).reshape(
+            self._world.obs_dim
+        )
+        u_raw = self._compute_control(x_hat, self._filter_lag_buffer, self._filter_tick)
+        return np.asarray(self._channel.encode_action(u_raw), dtype=np.float64)
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        if (
+            self._channel is None
+            or self._pf_rng is None
+            or self._particles is None
+            or self._log_weights is None
+        ):
+            raise RuntimeError(
+                "observe_initial must be called before predict_log_loss_and_update"
+            )
+        n = self.num_particles
+        d = self._world.obs_dim
+        u_dec = np.clip(
+            np.asarray(self._channel.decode_action(enc_action), dtype=np.float64).reshape(
+                self._world.act_dim
+            ),
+            -_ACTION_LIMIT,
+            _ACTION_LIMIT,
+        )
+        u_delayed = self._filter_lag_buffer.pop(0)
+        self._filter_lag_buffer.append(u_dec)
+
+        o_dec, _ = self._channel.decode_obs_and_viability(enc_next_obs)
+        o_dec_f = np.nan_to_num(
+            np.asarray(o_dec, dtype=np.float64).reshape(d),
+            nan=0.0,
+            posinf=1e6,
+            neginf=-1e6,
+        )
+
+        reg = self._world.regime_at(tick)
+        mu_p = (
+            self._particles @ reg.A.T
+            + np.tanh(self._particles @ reg.W.T)
+            + (reg.B @ u_delayed)[None, :]
+            + reg.drift[None, :]
+        )
+
+        # Gaussian-mixture filtered predictive log-loss via logsumexp
+        var_pred = max(float(reg.noise_std**2 + self._sigma_quant**2), float(eps) ** 2, 1e-12)
+        diff_pred = o_dec_f[None, :] - mu_p
+        sq_pred = np.sum(diff_pred * diff_pred, axis=1)
+        log_pred_terms = self._log_weights - 0.5 * (
+            float(d) * math.log(2.0 * math.pi * var_pred) + sq_pred / var_pred
+        )
+        max_lp = float(np.max(log_pred_terms))
+        if math.isfinite(max_lp):
+            log_pred = max_lp + math.log(float(np.sum(np.exp(log_pred_terms - max_lp))))
+            nll = float(-log_pred)
+        else:
+            nll = float(1e6)
+
+        # Propagate particles and reweight by observation likelihood N(o_dec | x_p, sigma_obs^2 + sigma_quant^2)
+        next_particles = mu_p + self._pf_rng.normal(0.0, reg.noise_std, size=(n, d))
+        sigma_obs = max(float(reg.noise_std), 0.02)
+        var_obs = max(sigma_obs**2 + self._sigma_quant**2, 1e-12)
+        diff_obs = o_dec_f[None, :] - next_particles
+        sq_obs = np.sum(diff_obs * diff_obs, axis=1)
+        log_lik = -0.5 * (float(d) * math.log(2.0 * math.pi * var_obs) + sq_obs / var_obs)
+
+        unnorm_log_w = self._log_weights + log_lik
+        max_lw = float(np.max(unnorm_log_w))
+        if math.isfinite(max_lw):
+            lse_w = max_lw + math.log(float(np.sum(np.exp(unnorm_log_w - max_lw))))
+            log_w = unnorm_log_w - lse_w
+        else:
+            log_w = np.full(n, -math.log(n), dtype=np.float64)
+
+        weights = np.exp(log_w)
+        w_sq_sum = float(np.sum(weights * weights))
+        ess = (1.0 / w_sq_sum) if w_sq_sum > 0.0 else 0.0
+        if ess < 0.5 * n:
+            cdf = np.cumsum(weights)
+            cdf[-1] = 1.0
+            u0 = float(self._pf_rng.random()) / n
+            positions = u0 + np.arange(n, dtype=np.float64) / n
+            indices = np.searchsorted(cdf, positions, side="right")
+            indices = np.clip(indices, 0, n - 1)
+            next_particles = next_particles[indices].copy()
+            log_w = np.full(n, -math.log(n), dtype=np.float64)
+
+        self._particles = next_particles
+        self._log_weights = log_w
+        self._filter_tick = tick + 1
+        return nll
 
     def _cost_to_go(self, regime_idx: int, reg: ContinuousRegime) -> tuple[np.ndarray, np.ndarray]:
         cached = self._riccati_cache.get(regime_idx)
@@ -494,15 +715,29 @@ class ContinuousControlFamily:
             lo_off = float(param_rng.uniform(-0.12, 0.12))
             hi_off = float(param_rng.uniform(-0.12, 0.12))
             bounds_list.append((-cfg.bound_base + lo_off, cfg.bound_base + hi_off))
-        viability_spec = ViabilitySpec(bounds=tuple(bounds_list), bound_type="interval")
 
         # Initialize v_0 strictly outside B so zero/static policies cannot coast inside.
         x0 = np.empty(d, dtype=np.float64)
-        for j, (lo, hi) in enumerate(viability_spec.bounds):
+        for j, (lo, hi) in enumerate(bounds_list):
             sign = -1.0 if param_rng.random() < 0.5 else 1.0
             mag = float(param_rng.uniform(0.12, 0.25))
             x0[j] = (hi + mag) if sign > 0.0 else (lo - mag)
         x0[m:] = param_rng.uniform(-0.25, 0.25, size=m)
+
+        v_range_list: list[tuple[float, float]] = []
+        for j, (lo, hi) in enumerate(bounds_list):
+            span = hi - lo
+            v_range_list.append(
+                (
+                    min(lo - 2.0 * span, float(x0[j]) - 1.0),
+                    max(hi + 2.0 * span, float(x0[j]) + 1.0),
+                )
+            )
+        viability_spec = ViabilitySpec(
+            bounds=tuple(bounds_list),
+            bound_type="interval",
+            v_range=tuple(v_range_list),
+        )
 
         ext_delta_a = param_rng.normal(0.0, 1.0, size=(d, d))
         ext_delta_a /= max(float(np.linalg.norm(ext_delta_a, ord=2)), 1e-8)

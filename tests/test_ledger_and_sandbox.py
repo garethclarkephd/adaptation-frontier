@@ -17,6 +17,8 @@ from testbed.ledger import (
     PriorVerificationError,
     PriorVerifier,
     ResourceLedger,
+    SecondaryParetoPoint,
+    compare_censored_medians,
     compute_d_b,
     compute_g_ood_ret,
     compute_g_via,
@@ -143,8 +145,8 @@ def test_prior_hash_import_guard_dual_experience_and_watchdogs() -> None:
         act_alphabet_size=4,
         masked_viability=True,
     )
-    # 3 obs + 1 viability = 4 symbols * 3 bits + 1 masked in_bounds bit = 13 bits/tick
-    assert channel.raw_bits_per_tick() == 13
+    # 3 obs + 1 viability = 4 symbols over |O| + 256 = 264 -> ceil(log2(264)) = 9 bits + 1 bit = 37 bits/tick
+    assert channel.raw_bits_per_tick() == 37
 
     # Strict W=50 gating: even with 100% in_bounds from t=0, cannot converge before t=49.
     ec = ExperienceCounter(raw_bits_per_tick=channel.raw_bits_per_tick(), window=50, lam=0.0)
@@ -157,11 +159,14 @@ def test_prior_hash_import_guard_dual_experience_and_watchdogs() -> None:
     assert ec.converged is True
     assert ec.convergence_tick == 49
     summary = ec.finalize()
-    assert summary.e_raw == 50 * 13
+    assert summary.e_raw == 50 * 37
     assert summary.e_zstd is not None and summary.e_zstd > 0
-    assert summary.episode_bits == 50 * 13
+    assert summary.episode_bits == 50 * 37
     assert summary.t_rec is None
     assert summary.e_post_shift is None
+    assert summary.recovered is None
+    assert summary.t_rec_censored is False
+    assert summary.e_post_shift_censored is False
 
     # Non-converging run -> converged=False, e_raw=None, e_zstd=None, strict JSON null.
     ec_fail = ExperienceCounter(raw_bits_per_tick=13, window=50, lam=0.0)
@@ -199,12 +204,15 @@ def test_prior_hash_import_guard_dual_experience_and_watchdogs() -> None:
             shift_occurred=(t == 160),
         )
     shift_summary = ec_shift.finalize()
-    # Median of [8, 51] = 29.5
+    # Median of [(8.0, False), (51.0, True)] = 29.5, censored
     assert shift_summary.t_rec == pytest.approx(29.5)
-    # 1 recovered, 1 unrecovered (inf) -> median is inf -> None
-    assert shift_summary.e_post_shift is None
+    assert shift_summary.t_rec_censored is True
+    # 1 recovered + 1 right-censored -> finite right-censored median (NOT None), recovered=False
+    assert shift_summary.e_post_shift is not None and shift_summary.e_post_shift > 0
+    assert shift_summary.e_post_shift_censored is True
+    assert shift_summary.recovered is False
 
-    # All shifts recovering -> finite positive E_post_shift & exact zero-floored T_rec.
+    # All shifts recovering -> finite positive E_post_shift, recovered=True, uncensored.
     ec_shift_ok = ExperienceCounter(raw_bits_per_tick=13, window=50, lam=0.01)
     for t in range(60):
         ec_shift_ok.record_tick(stream_bytes=bytes([t % 16, 1]), in_bounds=True)
@@ -216,7 +224,10 @@ def test_prior_hash_import_guard_dual_experience_and_watchdogs() -> None:
         )
     ok_shift_summary = ec_shift_ok.finalize()
     assert ok_shift_summary.t_rec == pytest.approx(0.0)
+    assert ok_shift_summary.t_rec_censored is False
     assert ok_shift_summary.e_post_shift is not None and ok_shift_summary.e_post_shift > 0
+    assert ok_shift_summary.e_post_shift_censored is False
+    assert ok_shift_summary.recovered is True
 
     # --- 3. ResourceLedger metrics & 5D ParetoFrontier (R7, R8) ---
     assert compute_d_b(ViabilitySpec(bounds=((-1.0, 1.0),), bound_type="interval"), [[0.0], [1.0]]) == pytest.approx(0.5)
@@ -938,4 +949,258 @@ def test_metered_torch_dispatch_mode_counts_flops() -> None:
     with pytest.raises(PermissionError):
         with MeteredTorchDispatchMode(FlopCounter()):
             torch.linalg.solve(eye, rhs)
+
+
+def test_right_censored_e_post_shift_and_recovered_flag() -> None:
+    """Verify right-censored T_rec & E_post_shift, recovered flag, and odd/even shift medians."""
+    # 1. Zero shifts despite lam > 0 -> None / uncensored
+    ec_zero = ExperienceCounter(raw_bits_per_tick=37, window=10, threshold=0.75, lam=0.05)
+    for t in range(30):
+        ec_zero.record_tick(stream_bytes=bytes([t % 251, 1]), in_bounds=True)
+    s_zero = ec_zero.summary()
+    assert s_zero == ec_zero.finalize()
+    assert s_zero.t_rec is None
+    assert s_zero.e_post_shift is None
+    assert s_zero.recovered is None
+    assert s_zero.t_rec_censored is False
+    assert s_zero.e_post_shift_censored is False
+
+    # 2. Single non-recovering shift -> right-censored T_rec & E_post_shift, recovered=False
+    ec_norec = ExperienceCounter(raw_bits_per_tick=37, window=10, threshold=0.75, lam=0.05)
+    tick_payloads: list[bytes] = []
+    for t in range(40):
+        b = bytes([(t * 7) % 251, t % 13, 0])
+        tick_payloads.append(b)
+        ec_norec.record_tick(stream_bytes=b, in_bounds=(t < 15), shift_occurred=(t == 15))
+    s_norec = ec_norec.summary()
+    # t_shift=15, t_next=40, W=10 -> censored t_rec = 40 - 15 - 9 = 16.0
+    assert s_norec.t_rec == pytest.approx(16.0)
+    expected_e_cens = float(compressed_bit_length(b"".join(tick_payloads[15:40])))
+    assert s_norec.e_post_shift == pytest.approx(expected_e_cens)
+    assert s_norec.t_rec_censored is True
+    assert s_norec.e_post_shift_censored is True
+    assert s_norec.recovered is False
+
+    # 3. Single recovering shift -> exact T_rec & E_post_shift, recovered=True
+    ec_rec = ExperienceCounter(raw_bits_per_tick=37, window=10, threshold=0.75, lam=0.05)
+    rec_payloads: list[bytes] = []
+    for t in range(40):
+        b = bytes([(t * 11) % 251, t % 17, 1])
+        rec_payloads.append(b)
+        # Shift at t=15: 3 False (15..17), then True (18..39).
+        # W=10, threshold=0.75 -> need 8/10 True.
+        # t*=24: window [15..24] has 7/10=0.70; t*=25: window [16..25] has 8/10=0.80 -> t_rec = 25-15-9 = 1.0
+        in_b = (t < 15) or (t >= 18)
+        ec_rec.record_tick(stream_bytes=b, in_bounds=in_b, shift_occurred=(t == 15))
+    s_rec = ec_rec.summary()
+    assert s_rec.t_rec == pytest.approx(1.0)
+    expected_e_rec = float(compressed_bit_length(b"".join(rec_payloads[15:26])))
+    assert s_rec.e_post_shift == pytest.approx(expected_e_rec)
+    assert s_rec.t_rec_censored is False
+    assert s_rec.e_post_shift_censored is False
+    assert s_rec.recovered is True
+
+    # 4. Odd shifts (n=3): 2 fast recoveries + 1 censored -> middle element is uncensored -> recovered=True
+    ec_odd_ok = ExperienceCounter(raw_bits_per_tick=37, window=10, threshold=0.75, lam=0.05)
+    for t in range(120):
+        # Shift 1 at 10 (recovers immediately, t_rec=0), Shift 2 at 40 (recovers at t_rec=1),
+        # Shift 3 at 70 (never recovers, t_rec=120-70-9=41, longest stream bytes).
+        if t < 10:
+            in_b = True
+        elif t < 40:
+            in_b = True
+        elif t < 70:
+            in_b = t >= 43
+        else:
+            in_b = False
+        # Distinct high-entropy bytes so longer window compresses strictly larger
+        b = bytes([(t * 37 + 13) % 256, (t * 73 + 5) % 256, (t * 19 + 3) % 256])
+        ec_odd_ok.record_tick(stream_bytes=b, in_bounds=in_b, shift_occurred=(t in (10, 40, 70)))
+    s_odd_ok = ec_odd_ok.summary()
+    assert s_odd_ok.t_rec == pytest.approx(1.0)
+    assert s_odd_ok.t_rec_censored is False
+    assert s_odd_ok.e_post_shift is not None and s_odd_ok.e_post_shift > 0
+    assert s_odd_ok.e_post_shift_censored is False
+    assert s_odd_ok.recovered is True
+
+    # 5. Odd shifts (n=3): 1 recovery + 2 censored -> middle element is censored -> recovered=False
+    ec_odd_cens = ExperienceCounter(raw_bits_per_tick=37, window=10, threshold=0.75, lam=0.05)
+    for t in range(100):
+        in_b = t < 40
+        b = bytes([(t * 37 + 13) % 256, (t * 73 + 5) % 256])
+        ec_odd_cens.record_tick(stream_bytes=b, in_bounds=in_b, shift_occurred=(t in (10, 40, 70)))
+    s_odd_cens = ec_odd_cens.summary()
+    assert s_odd_cens.t_rec_censored is True
+    assert s_odd_cens.e_post_shift is not None and s_odd_cens.e_post_shift > 0
+    assert s_odd_cens.e_post_shift_censored is True
+    assert s_odd_cens.recovered is False
+
+    # 6. ResourceLedger.build_run_record propagates recovered & *_censored and round-trips strict JSON
+    archive, manifest = _pack_agent("def init(s0, spec): return {}\ndef step(st, o, v, r): return 0, st\n")
+    prior = PriorVerifier().verify(archive, manifest)
+    ledger = ResourceLedger()
+    rec = ledger.build_run_record(
+        prior=prior,
+        world_class="D",
+        tier="low",
+        seed=7,
+        lg_bits=128,
+        experience=s_norec,
+        array_flops=10,
+        py_ops=100,
+        peak_state_bits=256,
+        g_via=0.30,
+        g_ood_ret=0.0,
+        d_b=-0.4,
+        sync_meta=SynchronousTickMetadata(discrete_ticks=True, world_lag_ticks=0, masked_viability=True),
+    )
+    assert rec.recovered is False
+    assert rec.t_rec_censored is True
+    assert rec.e_post_shift_censored is True
+    assert rec.e_post_shift == pytest.approx(expected_e_cens)
+    roundtrip = RunRecord.from_json(rec.to_json())
+    assert roundtrip == rec
+
+
+def test_compare_censored_medians_and_secondary_pareto_dominance() -> None:
+    """Verify all compare_censored_medians outcomes and secondary 5D censored Pareto dominance."""
+    # 1. Exhaustive compare_censored_medians truth table
+    # Both censored -> always inconclusive
+    assert compare_censored_medians(10.0, True, 20.0, True) == "inconclusive"
+    assert compare_censored_medians(20.0, True, 10.0, True) == "inconclusive"
+    assert compare_censored_medians(10.0, True, 10.0, True) == "inconclusive"
+    # a_val < b_val
+    assert compare_censored_medians(10.0, False, 20.0, False) == "a_lower"
+    assert compare_censored_medians(10.0, False, 20.0, True) == "a_lower"
+    assert compare_censored_medians(10.0, True, 20.0, False) == "inconclusive"
+    # b_val < a_val
+    assert compare_censored_medians(20.0, False, 10.0, False) == "b_lower"
+    assert compare_censored_medians(20.0, True, 10.0, False) == "b_lower"
+    assert compare_censored_medians(20.0, False, 10.0, True) == "inconclusive"
+    # a_val == b_val
+    assert compare_censored_medians(10.0, False, 10.0, False) == "tie"
+    assert compare_censored_medians(10.0, True, 10.0, False) == "inconclusive"
+    assert compare_censored_medians(10.0, False, 10.0, True) == "inconclusive"
+
+    # 2. Direct SecondaryParetoPoint dominance checks
+    # Censored agent with smaller e_post_shift lower bound (100) MUST NOT dominate uncensored agent (200)
+    cens_low = SecondaryParetoPoint(
+        agent_id="cens_low",
+        g_via=0.80,
+        prior_bits=500,
+        e_post_shift=100.0,
+        peak_state_bits=1000.0,
+        array_flops=50.0,
+        e_post_shift_censored=True,
+    )
+    uncens_high = SecondaryParetoPoint(
+        agent_id="uncens_high",
+        g_via=0.75,
+        prior_bits=600,
+        e_post_shift=200.0,
+        peak_state_bits=2000.0,
+        array_flops=100.0,
+        e_post_shift_censored=False,
+    )
+    assert ParetoFrontier.dominates_secondary(cens_low, uncens_high) is False
+    assert ParetoFrontier.dominates_secondary(uncens_high, cens_low) is False
+
+    # Uncensored agent with strictly lower e_post_shift (100) CAN dominate censored agent (200)
+    uncens_low = SecondaryParetoPoint(
+        agent_id="uncens_low",
+        g_via=0.80,
+        prior_bits=500,
+        e_post_shift=100.0,
+        peak_state_bits=1000.0,
+        array_flops=50.0,
+        e_post_shift_censored=False,
+    )
+    cens_high = SecondaryParetoPoint(
+        agent_id="cens_high",
+        g_via=0.75,
+        prior_bits=600,
+        e_post_shift=200.0,
+        peak_state_bits=2000.0,
+        array_flops=100.0,
+        e_post_shift_censored=True,
+    )
+    assert ParetoFrontier.dominates_secondary(uncens_low, cens_high) is True
+    assert ParetoFrontier.dominates_secondary(cens_high, uncens_low) is False
+
+    # Two censored agents never dominate each other because e_post_shift comparison is inconclusive
+    assert ParetoFrontier.dominates_secondary(cens_low, cens_high) is False
+    assert ParetoFrontier.dominates_secondary(cens_high, cens_low) is False
+
+    # 3. Multi-seed secondary_from_records & ResourceLedger per-class aggregation
+    sync_meta = SynchronousTickMetadata(discrete_ticks=True, world_lag_ticks=0, masked_viability=True)
+
+    def _mk_rec(
+        agent_id: str,
+        seed: int,
+        g_via: float,
+        e_post: float,
+        censored: bool,
+        flops: int = 100,
+    ) -> RunRecord:
+        return RunRecord(
+            agent_id=agent_id,
+            world_class="D",
+            tier="low",
+            seed=seed,
+            lg_bits=128,
+            prior_bits=500,
+            train_bits=0,
+            train_flops=0,
+            e_raw=1000,
+            e_zstd=600,
+            e_post_shift=e_post,
+            episode_bits=2000,
+            converged=True,
+            array_flops=flops,
+            py_ops=500,
+            peak_state_bits=1024,
+            g_via=g_via,
+            g_ood_ret=0.8,
+            t_rec=50.0 if censored else 2.0,
+            d_b=0.4,
+            m_attr=None,
+            m_cal=None,
+            m_throttle=None,
+            u_ece=None,
+            surprise_ratio=None,
+            sync_meta=sync_meta,
+            recovered=not censored,
+            t_rec_censored=censored,
+            e_post_shift_censored=censored,
+        )
+
+    # Agent A: 2 seeds (even), 1 uncensored (80) + 1 censored (100) -> median 90.0, CENSORED=True.
+    # Agent B: 2 seeds, both uncensored (180, 220) -> median 200.0, CENSORED=False.
+    # Even though A has higher g_via and smaller e_post_shift lower bound, A MUST NOT dominate B!
+    records = [
+        _mk_rec("agent_censored", seed=1, g_via=0.90, e_post=80.0, censored=False, flops=50),
+        _mk_rec("agent_censored", seed=2, g_via=0.90, e_post=100.0, censored=True, flops=50),
+        _mk_rec("agent_uncensored", seed=1, g_via=0.80, e_post=180.0, censored=False, flops=100),
+        _mk_rec("agent_uncensored", seed=2, g_via=0.80, e_post=220.0, censored=False, flops=100),
+        # Agent C: higher censored lower bound (300, 320) & worse g_via/flops -> dominated by Agent B!
+        _mk_rec("agent_dominated_cens", seed=1, g_via=0.60, e_post=300.0, censored=True, flops=200),
+        _mk_rec("agent_dominated_cens", seed=2, g_via=0.60, e_post=320.0, censored=True, flops=200),
+    ]
+    sec_front = ParetoFrontier.secondary_from_records(records)
+    by_id = {p.agent_id: p for p in sec_front}
+    assert set(by_id.keys()) == {"agent_censored", "agent_uncensored"}
+    assert by_id["agent_censored"].e_post_shift == pytest.approx(90.0)
+    assert by_id["agent_censored"].e_post_shift_censored is True
+    assert by_id["agent_uncensored"].e_post_shift == pytest.approx(200.0)
+    assert by_id["agent_uncensored"].e_post_shift_censored is False
+
+    ledger = ResourceLedger()
+    for r in records:
+        ledger.add_record(r)
+    payload = ledger.build_pareto_payload()
+    class_d_sec = {p["agent_id"]: p for p in payload["secondary_5d_by_class"]["D"]}
+    assert set(class_d_sec.keys()) == {"agent_censored", "agent_uncensored"}
+    assert class_d_sec["agent_censored"]["e_post_shift_censored"] is True
+    assert class_d_sec["agent_uncensored"]["e_post_shift_censored"] is False
+
 

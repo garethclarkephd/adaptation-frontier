@@ -273,3 +273,94 @@ def test_class_d_generate_window_and_step_shifted_flag() -> None:
     assert tuple(reported_shifts) == w_gen.shift_ticks
 
 
+def test_class_d_explicit_v_range_and_channel_filtered_oracle() -> None:
+    from testbed.channel import ChannelProtocol
+
+    class _ConstantZeroObsChannel(ChannelProtocol):
+        def encode_obs(self, raw_obs, raw_viability):
+            enc_o, enc_v, stream = super().encode_obs(raw_obs, raw_viability)
+            return np.zeros_like(enc_o), enc_v, stream
+
+    root = SeedStream(20261222)
+    for tier in ("low", "medium", "high"):
+        world = DiscreteAutomataFamily.sample(
+            tier=tier, seed=42, horizon=300, lam=0.05, window=50
+        )
+        assert world.viability_spec.v_range is not None
+        o0, v0 = world.reset()
+        for j, (vr_lo, vr_hi) in enumerate(world.viability_spec.v_range):
+            b_lo, b_hi = world.viability_spec.bounds[j]
+            assert vr_lo <= b_lo < b_hi <= vr_hi
+            assert vr_lo <= float(v0[j]) <= vr_hi
+
+        for masked in (True, False):
+            ch = ChannelProtocol.from_world(
+                world, root.child("ch", tier, str(masked)), masked_viability=masked
+            )
+            spec = ch.channel_spec()
+            assert not hasattr(spec, "v_range")
+
+            oracle = world.oracle()
+            # Ensure rollout never peeks at live world via oracle_action
+            def _forbid_peek(*_args, **_kwargs):
+                raise AssertionError("oracle_action(world) must not be called in filtered mode")
+
+            oracle.oracle_action = _forbid_peek  # type: ignore[method-assign]
+            oracle.reset_filter(ch, root.child("filt", tier, str(masked)))
+            o_cur, v_cur = world.reset()
+            enc_o, enc_v, _ = ch.encode_obs(o_cur, v_cur)
+            oracle.observe_initial(enc_o, enc_v)
+            hits = int(world.viability_spec.in_bounds(v_cur))
+            losses: list[float] = []
+            for tick in range(world.horizon - 1):
+                enc_act = oracle.select_channel_action()
+                dec_act = ch.decode_action(enc_act)
+                o_next, v_next, _ = world.step(dec_act)
+                enc_o_next, enc_v_next, _ = ch.encode_obs(o_next, v_next)
+                nll = oracle.predict_log_loss_and_update(
+                    enc_act, enc_o_next, enc_v_next, tick=tick, eps=1e-4
+                )
+                assert math.isfinite(nll) and nll >= 0.0
+                losses.append(nll)
+                hits += int(world.viability_spec.in_bounds(v_next))
+
+            g_via = hits / world.horizon
+            assert g_via >= 0.90, f"Class D {tier} masked={masked} filtered G_via={g_via:.3f}"
+
+    # Zero-mass fallback under injected impossible observation must stay finite and recover
+    w_fb = DiscreteAutomataFamily.sample(tier="medium", seed=17, horizon=60, lam=0.0, window=20)
+    ch_fb = ChannelProtocol.from_world(w_fb, root.child("fb"), masked_viability=True)
+    orc_fb = w_fb.oracle()
+    orc_fb.reset_filter(ch_fb, root.child("fb_filt"))
+    o0, v0 = w_fb.reset()
+    enc_o0, enc_v0, _ = ch_fb.encode_obs(o0, v0)
+    orc_fb.observe_initial(enc_o0, enc_v0)
+    enc_a0 = orc_fb.select_channel_action()
+    o1, v1, _ = w_fb.step(ch_fb.decode_action(enc_a0))
+    corrupted_raw = (o1 + 1) % int(w_fb.obs_alphabet_size or 12)
+    enc_o1_bad, enc_v1_bad, _ = ch_fb.encode_obs(corrupted_raw, v1)
+    nll_bad = orc_fb.predict_log_loss_and_update(enc_a0, enc_o1_bad, enc_v1_bad, tick=0, eps=1e-4)
+    assert math.isfinite(nll_bad) and nll_bad > 0.0
+    next_act = orc_fb.select_channel_action()
+    assert isinstance(next_act, (int, np.integer))
+
+    # Destroyed observation channel must cause filtered oracle to lose lock and fail G_via >= 0.90
+    w_dead = DiscreteAutomataFamily.sample(tier="medium", seed=42, horizon=200, lam=0.0, window=50)
+    ch_dead = _ConstantZeroObsChannel.from_world(w_dead, root.child("dead"), masked_viability=True)
+    orc_dead = w_dead.oracle()
+    orc_dead.reset_filter(ch_dead, root.child("dead_filt"))
+    o_d, v_d = w_dead.reset()
+    enc_od, enc_vd, _ = ch_dead.encode_obs(o_d, v_d)
+    orc_dead.observe_initial(enc_od, enc_vd)
+    dead_hits = int(w_dead.viability_spec.in_bounds(v_d))
+    for tick in range(w_dead.horizon - 1):
+        enc_act = orc_dead.select_channel_action()
+        o_n, v_n, _ = w_dead.step(ch_dead.decode_action(enc_act))
+        enc_on, enc_vn, _ = ch_dead.encode_obs(o_n, v_n)
+        nll = orc_dead.predict_log_loss_and_update(enc_act, enc_on, enc_vn, tick=tick)
+        assert math.isfinite(nll)
+        dead_hits += int(w_dead.viability_spec.in_bounds(v_n))
+    assert dead_hits / w_dead.horizon < 0.90
+
+
+

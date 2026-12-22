@@ -99,7 +99,7 @@ def test_orthogonal_rotation_bijection_and_masked_viability() -> None:
         assert isinstance(enc_act, int)
         assert proto_d_scalar.decode_action(enc_act) == act
 
-    # 2. Discrete world (Class D): masked-viability mode (AR-3)
+    # 2. Discrete world (Class D): masked-viability mode with reserved sub-alphabet O_v (b_v = 8)
     proto_d_mask = ChannelProtocol(
         world_class="D",
         obs_dim=4,
@@ -112,16 +112,17 @@ def test_orthogonal_rotation_bijection_and_masked_viability() -> None:
     )
     spec_d_mask = proto_d_mask.channel_spec()
     assert spec_d_mask.obs_dim == 6
-    assert spec_d_mask.precision_bits == 3
+    assert spec_d_mask.obs_alphabet_size == 8 + 256
+    assert spec_d_mask.precision_bits == 9
     assert spec_d_mask.masked_viability is True
     assert spec_d_mask.viability_bounds is None
     assert spec_d_mask.viability_dim is None
-    assert proto_d_mask.raw_bits_per_tick() == (4 + 2) * 3 + 1
+    assert proto_d_mask.raw_bits_per_tick() == (4 + 2) * 9 + 1
 
     codec_d = proto_d_mask.codec
     assert codec_d.sigma_pos is not None
     assert set(codec_d.sigma_pos.tolist()) == set(range(6))
-    assert set(codec_d.pi_obs.tolist()) == set(range(8))
+    assert set(codec_d.pi_obs.tolist()) == set(range(8 + 256))
     assert set(codec_d.pi_act.tolist()) == set(range(4))
 
     enc_o_dm, enc_v_dm, bytes_dm_1 = proto_d_mask.encode_obs(raw_o_d, raw_v_d)
@@ -129,9 +130,13 @@ def test_orthogonal_rotation_bijection_and_masked_viability() -> None:
     assert enc_v_dm.shape == (1,)
     assert float(enc_v_dm[0]) == 1.0
 
-    # Verify explicit composition of sigma_pos and pi_O
+    # Verify explicit composition of sigma_pos, disjoint O_v sub-alphabet, and pi_O over O U O_v
     rec_o_dm, rec_v_quant = codec_d.decode_obs_and_viability(enc_o_dm)
     assert np.array_equal(rec_o_dm, raw_o_d)
+    assert np.all(rec_o_dm < 8)
+    assert np.all((rec_v_quant >= 8) & (rec_v_quant < 8 + 256))
+    rec_v_float = codec_d.dequantize_viability_discrete(rec_v_quant)
+    assert np.allclose(rec_v_float, raw_v_d, atol=0.05)
     expected_concat = np.concatenate([raw_o_d, rec_v_quant.astype(np.int64)])
     assert np.array_equal(enc_o_dm, codec_d.pi_obs[expected_concat[codec_d.sigma_pos]])
 
@@ -256,11 +261,14 @@ def test_channel_validation_and_lower_floor_quantization() -> None:
         act_alphabet_size=4,
         masked_viability=True,
     )
-    # Distinct quantized symbols across [0.0, 1.0] for lower_floor masked viability
+    # Distinct 8-bit O_v symbols across [0.0, 1.0] for lower_floor masked viability
     seen_q: set[int] = set()
     for acc in (0.0, 0.25, 0.5, 0.75, 1.0):
         enc_o, enc_v, _ = proto_r.encode_obs(np.array([0, 1, 2]), np.array([acc]))
         _, rec_v_q = proto_r.decode_obs_and_viability(enc_o)
+        assert 8 <= int(rec_v_q[0]) < 8 + 256
+        rec_v_f = proto_r.codec.dequantize_viability_discrete(rec_v_q)
+        assert abs(float(rec_v_f[0]) - acc) <= 0.01
         seen_q.add(int(rec_v_q[0]))
         assert float(enc_v[0]) == (1.0 if acc >= 0.75 else 0.0)
     assert len(seen_q) == 5

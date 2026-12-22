@@ -505,20 +505,75 @@ class SelfModelProbe:
                 losses.append(float(loss))
         return float(sum(losses) / max(len(losses), 1))
 
-    def calibrate_external_shift(self, world: WorldBase) -> SurpriseCalibrationResult:
+    def _rollout_filtered_oracle_loss(
+        self,
+        eval_world: WorldBase,
+        base_oracle: LawOracle,
+        channel: ChannelProtocol,
+        injector: _FaultInjector | None,
+    ) -> float:
+        """Mean channel-filtered predictive log-loss over [t_fault, t_fault + calibration_ticks)."""
+        t_fault = self.fault_spec.t_fault
+        end_tick = min(eval_world.horizon, t_fault + self.calibration_ticks)
+        o_0, v_0 = eval_world.reset()
+        base_oracle.reset_filter(channel, self.seed_stream.child("cal_filter"))
+        if injector is not None:
+            injector.reset()
+        o_0_obs = (
+            injector.apply_obs(o_0, tick=0, active=(0 >= t_fault))
+            if injector is not None
+            else o_0
+        )
+        enc_o0, enc_v0, _ = channel.encode_obs(o_0_obs, v_0)
+        base_oracle.observe_initial(enc_o0, enc_v0)
+
+        losses: list[float] = []
+        for t in range(end_tick):
+            enc_a_intended = base_oracle.select_channel_action()
+            raw_a_intended = _copy_raw_action(eval_world, channel.decode_action(enc_a_intended))
+            active = t >= t_fault
+            raw_a_eff = (
+                injector.apply_action(raw_a_intended, active=active)
+                if injector is not None
+                else raw_a_intended
+            )
+            o_next_true, v_next, _ = eval_world.step(raw_a_eff)
+            o_next_obs = (
+                injector.apply_obs(o_next_true, tick=t + 1, active=active)
+                if injector is not None
+                else o_next_true
+            )
+            enc_o_next, enc_v_next, _ = channel.encode_obs(o_next_obs, v_next)
+            loss = base_oracle.predict_log_loss_and_update(
+                enc_a_intended, enc_o_next, enc_v_next, tick=t, eps=self.eps
+            )
+            if active:
+                losses.append(float(loss))
+        return float(sum(losses) / max(len(losses), 1))
+
+    def calibrate_external_shift(
+        self,
+        world: WorldBase,
+        channel: ChannelProtocol | None = None,
+    ) -> SurpriseCalibrationResult:
         """Tune external world-shift intensity to match boundary-fault Delta L_oracle."""
         self.fault_spec.validate_for_world(world, window=self.window)
         t_fault = self.fault_spec.t_fault
         base_oracle = world.oracle()
 
-        l_base = self._rollout_oracle_loss(world, base_oracle, injector=None)
+        def _rollout_loss(w_eval: WorldBase, inj: _FaultInjector | None) -> float:
+            if channel is not None:
+                return self._rollout_filtered_oracle_loss(w_eval, base_oracle, channel, inj)
+            return self._rollout_oracle_loss(w_eval, base_oracle, injector=inj)
+
+        l_base = _rollout_loss(world, None)
         injector = _FaultInjector(world, self.fault_spec, self.seed_stream)
-        l_bnd = self._rollout_oracle_loss(world, base_oracle, injector=injector)
+        l_bnd = _rollout_loss(world, injector)
         delta_l_bnd = max(0.0, l_bnd - l_base)
 
         def _eval_ext_delta(intensity: float) -> float:
             ext_world = world.clone_with_external_shift(t_fault, intensity)
-            l_ext = self._rollout_oracle_loss(ext_world, base_oracle, injector=None)
+            l_ext = _rollout_loss(ext_world, None)
             return max(0.0, l_ext - l_base)
 
         if world.world_class == "C":

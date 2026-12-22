@@ -6,13 +6,16 @@ import hashlib
 import math
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from testbed.rng import SeedStream
 from testbed.types import CanonicalWorldAST, TierName, ViabilitySpec, WorldClass
 from testbed.worlds.base import LawOracle, WorldBase, schedule_shifts
+
+if TYPE_CHECKING:
+    from testbed.channel import ChannelProtocol
 
 
 @dataclass(frozen=True)
@@ -414,9 +417,170 @@ class DiscreteAutomataOracle(LawOracle):
 
     def __init__(self, laws: _WorldLaws) -> None:
         self._laws = laws
+        self._channel: ChannelProtocol | None = None
+        self._seed_stream: SeedStream | None = None
+        self._filter_tick: int = 0
+        self._belief: dict[tuple[int, tuple[int, ...]], float] = {}
+        self._all_states: tuple[tuple[int, tuple[int, ...]], ...] | None = None
+
+    def _get_all_states(self) -> tuple[tuple[int, tuple[int, ...]], ...]:
+        if self._all_states is None:
+            cfg = self._laws.cfg
+            n_bits = cfg.num_circuit_bits
+            states: list[tuple[int, tuple[int, ...]]] = []
+            for q in range(cfg.num_fst_states):
+                for mask in range(1 << n_bits):
+                    bits = tuple((mask >> (n_bits - 1 - i)) & 1 for i in range(n_bits))
+                    states.append((q, bits))
+            self._all_states = tuple(states)
+        return self._all_states
 
     def reset(self) -> None:
-        return None
+        self._filter_tick = 0
+        self._belief.clear()
+
+    def reset_filter(
+        self,
+        channel: ChannelProtocol,
+        seed_stream: SeedStream,
+    ) -> None:
+        self._channel = channel
+        self._seed_stream = seed_stream
+        self._filter_tick = 0
+        self._belief = {}
+
+    def observe_initial(
+        self,
+        enc_obs: np.ndarray,
+        enc_v: np.ndarray,
+    ) -> None:
+        if self._channel is None:
+            raise RuntimeError("reset_filter must be called before observe_initial")
+        dec_obs_arr = np.asarray(self._channel.decode_obs(enc_obs), dtype=np.int64).reshape(-1)
+        cfg = self._laws.cfg
+        if dec_obs_arr.size != cfg.obs_dim:
+            raise ValueError(
+                f"Expected decoded obs length {cfg.obs_dim}, got {dec_obs_arr.size}"
+            )
+        dec_obs = tuple(int(x) for x in dec_obs_arr.tolist())
+        reg0 = self._laws.regime_at(0)
+        all_states = self._get_all_states()
+
+        matches = [
+            s for s in all_states if _emit_observation(cfg, reg0, s[0], s[1]) == dec_obs
+        ]
+        if matches:
+            inv_m = 1.0 / len(matches)
+            self._belief = {s: inv_m for s in matches}
+        else:
+            eps = 1e-4
+            p_match = (1.0 - eps) + eps / cfg.obs_alphabet_size
+            p_miss = eps / cfg.obs_alphabet_size
+            log_match = math.log(p_match)
+            log_miss = math.log(p_miss)
+            log_liks: list[float] = []
+            for s in all_states:
+                emit_s = _emit_observation(cfg, reg0, s[0], s[1])
+                ll = 0.0
+                for j in range(cfg.obs_dim):
+                    ll += log_match if dec_obs[j] == emit_s[j] else log_miss
+                log_liks.append(ll)
+            max_ll = max(log_liks)
+            weights = [math.exp(v - max_ll) for v in log_liks]
+            total = sum(weights)
+            self._belief = {s: w / total for s, w in zip(all_states, weights)}
+        self._filter_tick = 0
+
+    def select_channel_action(self) -> np.ndarray | int:
+        if self._channel is None or not self._belief:
+            raise RuntimeError("observe_initial must be called before select_channel_action")
+        cfg = self._laws.cfg
+        reg = self._laws.regime_at(self._filter_tick)
+        action_scores = [0.0] * cfg.act_alphabet_size
+        for (q, bits), prob in self._belief.items():
+            a_tgt = _target_action(cfg, reg, q, bits)
+            action_scores[a_tgt] += prob
+        best_action = int(
+            max(range(cfg.act_alphabet_size), key=lambda a: (action_scores[a], -a))
+        )
+        return self._channel.encode_action(best_action)
+
+    def predict_log_loss_and_update(
+        self,
+        enc_action: np.ndarray | int,
+        enc_next_obs: np.ndarray,
+        enc_next_v: np.ndarray,
+        tick: int,
+        eps: float = 1e-4,
+    ) -> float:
+        if self._channel is None or not self._belief:
+            raise RuntimeError(
+                "observe_initial must be called before predict_log_loss_and_update"
+            )
+        if not (0.0 < eps < 1.0):
+            raise ValueError(f"eps must be in (0, 1), got {eps}")
+        cfg = self._laws.cfg
+        raw_action = _parse_discrete_action(
+            self._channel.decode_action(enc_action), cfg.act_alphabet_size
+        )
+        dec_obs_arr = np.asarray(
+            self._channel.decode_obs(enc_next_obs), dtype=np.int64
+        ).reshape(-1)
+        if dec_obs_arr.size != cfg.obs_dim:
+            raise ValueError(
+                f"Expected decoded next obs length {cfg.obs_dim}, got {dec_obs_arr.size}"
+            )
+        dec_obs = tuple(int(x) for x in dec_obs_arr.tolist())
+        reg = self._laws.regime_at(tick)
+
+        pred_belief: dict[tuple[int, tuple[int, ...]], float] = {}
+        for (q, bits), prob in self._belief.items():
+            nxt = _next_latent(cfg, reg, q, bits, raw_action)
+            pred_belief[nxt] = pred_belief.get(nxt, 0.0) + prob
+
+        p_match = (1.0 - eps) + eps / cfg.obs_alphabet_size
+        p_miss = eps / cfg.obs_alphabet_size
+        log_match = math.log(p_match)
+        log_miss = math.log(p_miss)
+
+        states_list = list(pred_belief.keys())
+        log_joints: list[float] = []
+        exact_matches: dict[tuple[int, tuple[int, ...]], float] = {}
+        for state in states_list:
+            prob = pred_belief[state]
+            pred_obs = _apply_ext_obs_shift(
+                _emit_observation(cfg, reg, state[0], state[1]),
+                self._laws,
+                tick,
+            )
+            if pred_obs == dec_obs:
+                exact_matches[state] = prob
+            ll = 0.0
+            for j in range(cfg.obs_dim):
+                ll += log_match if dec_obs[j] == pred_obs[j] else log_miss
+            log_joints.append(math.log(max(prob, 1e-300)) + ll)
+
+        max_lj = max(log_joints)
+        lse = max_lj + math.log(sum(math.exp(v - max_lj) for v in log_joints))
+        nll = float(-lse)
+
+        if exact_matches:
+            total_m = sum(exact_matches.values())
+            self._belief = {s: p / total_m for s, p in exact_matches.items()}
+        else:
+            weights = [math.exp(v - lse) for v in log_joints]
+            total_w = sum(weights)
+            if total_w > 0.0 and math.isfinite(total_w):
+                self._belief = {
+                    s: w / total_w for s, w in zip(states_list, weights) if w > 0.0
+                }
+            else:
+                all_s = self._get_all_states()
+                inv_n = 1.0 / len(all_s)
+                self._belief = {s: inv_n for s in all_s}
+
+        self._filter_tick = tick + 1
+        return nll
 
     def oracle_action(self, world: WorldBase) -> int:
         if not isinstance(world, DiscreteAutomataWorld):
@@ -496,9 +660,11 @@ class DiscreteAutomataWorld(WorldBase):
         self.act_dim = cfg.act_dim
         self.obs_alphabet_size = cfg.obs_alphabet_size
         self.act_alphabet_size = cfg.act_alphabet_size
+        v_max = _HOMEO_MAX * _HOMEO_SCALE
         self.viability_spec = ViabilitySpec(
             bounds=((-1.0, 1.0), (-1.0, 1.0)),
             bound_type="interval",
+            v_range=((-v_max, v_max), (-v_max, v_max)),
         )
 
         self._root = SeedStream(self.seed)

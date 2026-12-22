@@ -226,3 +226,84 @@ def test_class_c_generate_window_and_step_shifted_flag() -> None:
             reported_shifts.append(tick)
     assert tuple(reported_shifts) == world.shift_ticks
 
+
+def test_class_c_explicit_v_range_and_particle_filtered_oracle() -> None:
+    import math
+    from testbed.channel import ChannelProtocol
+
+    class _SignCollapsedObsChannel(ChannelProtocol):
+        def encode_obs(self, raw_obs, raw_viability):
+            enc_o, enc_v, stream = super().encode_obs(raw_obs, raw_viability)
+            return np.sign(enc_o).astype(np.float16), enc_v, stream
+
+    family = ContinuousControlFamily()
+    root = SeedStream(20261223)
+
+    for tier in ("low", "medium", "high"):
+        world = family.generate(tier=tier, seed=17, horizon=300, lam=0.02, window=50)
+        assert world.viability_spec.v_range is not None
+        _, v0 = world.reset()
+        for j, (vr_lo, vr_hi) in enumerate(world.viability_spec.v_range):
+            b_lo, b_hi = world.viability_spec.bounds[j]
+            assert vr_lo <= b_lo < b_hi <= vr_hi
+            assert vr_lo <= float(v0[j]) <= vr_hi
+
+        for masked in (True, False):
+            ch = ChannelProtocol.from_world(
+                world, root.child("ch", tier, str(masked)), masked_viability=masked
+            )
+            spec = ch.channel_spec()
+            assert not hasattr(spec, "v_range")
+
+            def _run_pf_episode(stream: SeedStream) -> tuple[float, list[float]]:
+                oracle = world.oracle()
+                assert oracle.num_particles == 128
+
+                def _forbid_peek(*_args, **_kwargs):
+                    raise AssertionError("oracle_action(world) must not be called in filtered mode")
+
+                oracle.oracle_action = _forbid_peek  # type: ignore[method-assign]
+                oracle.reset_filter(ch, stream)
+                o_cur, v_cur = world.reset()
+                enc_o, enc_v, _ = ch.encode_obs(o_cur, v_cur)
+                oracle.observe_initial(enc_o, enc_v)
+                hits = int(world.viability_spec.in_bounds(v_cur))
+                losses: list[float] = []
+                for tick in range(world.horizon - 1):
+                    enc_act = oracle.select_channel_action()
+                    dec_act = ch.decode_action(enc_act)
+                    o_next, v_next, _ = world.step(dec_act)
+                    enc_o_next, enc_v_next, _ = ch.encode_obs(o_next, v_next)
+                    nll = oracle.predict_log_loss_and_update(
+                        enc_act, enc_o_next, enc_v_next, tick=tick, eps=1e-4
+                    )
+                    assert math.isfinite(nll)
+                    losses.append(nll)
+                    hits += int(world.viability_spec.in_bounds(v_next))
+                return hits / world.horizon, losses
+
+            g1, l1 = _run_pf_episode(root.child("pf", tier, str(masked)))
+            g2, l2 = _run_pf_episode(root.child("pf", tier, str(masked)))
+            assert g1 == g2
+            np.testing.assert_allclose(l1, l2, atol=1e-12)
+            assert g1 >= 0.90, f"Class C {tier} masked={masked} PF G_via={g1:.3f}"
+
+    # Extreme quantization destroying observability must cause particle filter to lose lock (< 0.90)
+    w_dead = family.generate(tier="medium", seed=17, horizon=250, lam=0.0, window=50)
+    ch_dead = _SignCollapsedObsChannel.from_world(w_dead, root.child("dead_c"), masked_viability=True)
+    orc_dead = w_dead.oracle()
+    orc_dead.reset_filter(ch_dead, root.child("dead_c_pf"))
+    o_d, v_d = w_dead.reset()
+    enc_od, enc_vd, _ = ch_dead.encode_obs(o_d, v_d)
+    orc_dead.observe_initial(enc_od, enc_vd)
+    dead_hits = int(w_dead.viability_spec.in_bounds(v_d))
+    for tick in range(w_dead.horizon - 1):
+        enc_act = orc_dead.select_channel_action()
+        o_n, v_n, _ = w_dead.step(ch_dead.decode_action(enc_act))
+        enc_on, enc_vn, _ = ch_dead.encode_obs(o_n, v_n)
+        nll = orc_dead.predict_log_loss_and_update(enc_act, enc_on, enc_vn, tick=tick)
+        assert math.isfinite(nll)
+        dead_hits += int(w_dead.viability_spec.in_bounds(v_n))
+    assert dead_hits / w_dead.horizon < 0.90
+
+

@@ -8,7 +8,7 @@ import math
 import statistics
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from testbed.cbor import compressed_bit_length
 from testbed.rng import SeedStream
@@ -26,6 +26,54 @@ from testbed.types import (
 )
 
 VALID_PROVENANCE_TAGS: frozenset[str] = frozenset({"verified_in_repo", "unverified_external"})
+CensoredComparison = Literal["a_lower", "b_lower", "tie", "inconclusive"]
+
+
+def compare_censored_medians(
+    a_val: float,
+    a_censored: bool,
+    b_val: float,
+    b_censored: bool,
+) -> Literal["a_lower", "b_lower", "tie", "inconclusive"]:
+    """Compare two possibly right-censored medians per Section 3 / Section 5 spec rules.
+
+    A censored median is a lower bound (>= val). One median is decided to be strictly
+    lower only when the claimed-lower median is uncensored; if both are censored or the
+    ordering is ambiguous, returns "inconclusive".
+    """
+    a = float(a_val)
+    b = float(b_val)
+    if math.isnan(a) or math.isnan(b):
+        raise ValueError("compare_censored_medians does not accept NaN")
+    a_c = bool(a_censored)
+    b_c = bool(b_censored)
+    if a_c and b_c:
+        return "inconclusive"
+    if a < b:
+        return "a_lower" if not a_c else "inconclusive"
+    if b < a:
+        return "b_lower" if not b_c else "inconclusive"
+    return "tie" if (not a_c and not b_c) else "inconclusive"
+
+
+def _censored_median(pairs: Sequence[tuple[float, bool]]) -> tuple[float, bool]:
+    """Compute median of right-censored (value, censored) pairs.
+
+    Sorting by (val, censored) places exact values before lower-bound values at equal
+    magnitude. For odd n, the median inherits the middle element's censored flag; for
+    even n, the median is censored iff either middle element is censored.
+    """
+    if not pairs:
+        raise ValueError("pairs must be non-empty")
+    ordered = sorted((float(v), bool(c)) for v, c in pairs)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        val, cens = ordered[mid]
+        return val, cens
+    lo_val, lo_cens = ordered[mid - 1]
+    hi_val, hi_cens = ordered[mid]
+    return 0.5 * (lo_val + hi_val), (lo_cens or hi_cens)
 
 
 class PriorVerificationError(ValueError):
@@ -113,6 +161,9 @@ class ExperienceSummary:
     e_post_shift: float | None
     t_rec: float | None
     total_ticks: int
+    recovered: bool | None = None
+    t_rec_censored: bool = False
+    e_post_shift_censored: bool = False
 
 
 class ExperienceCounter:
@@ -193,14 +244,16 @@ class ExperienceCounter:
         for _ in range(remaining):
             self.record_tick(stream_bytes=b"", in_bounds=False, shift_occurred=False)
 
-    def _compute_post_shift_metrics(self) -> tuple[float | None, float | None]:
+    def _compute_post_shift_metrics(
+        self,
+    ) -> tuple[float | None, float | None, bool | None, bool, bool]:
         if self.lam == 0.0 or not self._shift_ticks:
-            return None, None
+            return None, None, None, False, False
 
         horizon = len(self._in_bounds)
         w = self.window
-        t_rec_values: list[float] = []
-        e_post_values: list[float] = []
+        t_rec_pairs: list[tuple[float, bool]] = []
+        e_post_pairs: list[tuple[float, bool]] = []
 
         # Build prefix sums of in_bounds for O(1) window viability queries.
         prefix = [0] * (horizon + 1)
@@ -222,21 +275,24 @@ class ExperienceCounter:
                     break
 
             if recovered_tick is not None:
-                t_rec_values.append(float(recovered_tick - t_shift - (w - 1)))
+                t_rec_pairs.append((float(recovered_tick - t_shift - (w - 1)), False))
                 post_bytes = b"".join(self._tick_bytes[t_shift : recovered_tick + 1])
-                e_post_values.append(float(compressed_bit_length(post_bytes)))
+                e_post_pairs.append((float(compressed_bit_length(post_bytes)), False))
             else:
-                censored = max(0, t_next - t_shift - (w - 1))
-                t_rec_values.append(float(censored))
-                e_post_values.append(math.inf)
+                censored_t = float(max(0, t_next - t_shift - (w - 1)))
+                t_rec_pairs.append((censored_t, True))
+                post_bytes = b"".join(self._tick_bytes[t_shift:t_next])
+                e_post_pairs.append((float(compressed_bit_length(post_bytes)), True))
 
-        med_t_rec = float(statistics.median(t_rec_values))
-        med_e_post = statistics.median(e_post_values)
-        e_post_out: float | None = None if math.isinf(med_e_post) else float(med_e_post)
-        return med_t_rec, e_post_out
+        med_t_rec, t_rec_censored = _censored_median(t_rec_pairs)
+        med_e_post, e_post_shift_censored = _censored_median(e_post_pairs)
+        recovered = (not t_rec_censored) and (not e_post_shift_censored)
+        return med_t_rec, med_e_post, recovered, t_rec_censored, e_post_shift_censored
 
     def finalize(self) -> ExperienceSummary:
-        t_rec, e_post_shift = self._compute_post_shift_metrics()
+        t_rec, e_post_shift, recovered, t_rec_censored, e_post_shift_censored = (
+            self._compute_post_shift_metrics()
+        )
         episode_bits = len(self._in_bounds) * self.raw_bits_per_tick
         return ExperienceSummary(
             converged=self.converged,
@@ -247,7 +303,14 @@ class ExperienceCounter:
             e_post_shift=e_post_shift,
             t_rec=t_rec,
             total_ticks=len(self._in_bounds),
+            recovered=recovered,
+            t_rec_censored=t_rec_censored,
+            e_post_shift_censored=e_post_shift_censored,
         )
+
+    def summary(self) -> ExperienceSummary:
+        """Return finalized ExperienceSummary including censoring and recovery flags."""
+        return self.finalize()
 
 
 def compute_g_via(
@@ -351,6 +414,7 @@ class SecondaryParetoPoint:
     e_post_shift: float | None
     peak_state_bits: float
     array_flops: float
+    e_post_shift_censored: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, allow_nan=False, separators=(",", ":"))
@@ -392,25 +456,36 @@ class ParetoFrontier:
 
     @classmethod
     def dominates_secondary(cls, a: SecondaryParetoPoint, b: SecondaryParetoPoint) -> bool:
-        """Return True iff point a Pareto-dominates point b on secondary 5D axes."""
-        ea = cls._opt_to_inf(a.e_post_shift)
-        eb = cls._opt_to_inf(b.e_post_shift)
-        no_worse = (
+        """Return True iff point a Pareto-dominates point b on secondary 5D axes.
+
+        Applies compare_censored_medians to e_post_shift so a censored median can never
+        claim to be strictly lower and any inconclusive comparison prevents dominance.
+        """
+        other_no_worse = (
             a.g_via >= b.g_via
             and a.prior_bits <= b.prior_bits
-            and ea <= eb
             and a.peak_state_bits <= b.peak_state_bits
             and a.array_flops <= b.array_flops
         )
-        if not no_worse:
+        if not other_no_worse:
             return False
-        return (
+
+        ea = cls._opt_to_inf(a.e_post_shift)
+        eb = cls._opt_to_inf(b.e_post_shift)
+        a_cens = False if a.e_post_shift is None else bool(a.e_post_shift_censored)
+        b_cens = False if b.e_post_shift is None else bool(b.e_post_shift_censored)
+        e_cmp = compare_censored_medians(ea, a_cens, eb, b_cens)
+        if e_cmp in ("b_lower", "inconclusive"):
+            return False
+
+        e_strictly_better = e_cmp == "a_lower"
+        other_strictly_better = (
             a.g_via > b.g_via
             or a.prior_bits < b.prior_bits
-            or ea < eb
             or a.peak_state_bits < b.peak_state_bits
             or a.array_flops < b.array_flops
         )
+        return e_strictly_better or other_strictly_better
 
     @classmethod
     def from_points(cls, points: Sequence[ParetoPoint]) -> list[ParetoPoint]:
@@ -518,10 +593,16 @@ class ParetoFrontier:
         points: list[SecondaryParetoPoint] = []
         for agent_id in sorted(grouped.keys()):
             recs = grouped[agent_id]
-            med_e_post_raw = statistics.median(cls._opt_to_inf(r.e_post_shift) for r in recs)
-            med_e_post: float | None = (
-                None if math.isinf(med_e_post_raw) else float(med_e_post_raw)
-            )
+            shifted_pairs = [
+                (float(r.e_post_shift), bool(r.e_post_shift_censored))
+                for r in recs
+                if r.e_post_shift is not None
+            ]
+            if shifted_pairs:
+                med_e_post, med_e_post_censored = _censored_median(shifted_pairs)
+            else:
+                med_e_post = None
+                med_e_post_censored = False
             points.append(
                 SecondaryParetoPoint(
                     agent_id=agent_id,
@@ -530,6 +611,7 @@ class ParetoFrontier:
                     e_post_shift=med_e_post,
                     peak_state_bits=float(statistics.median(r.peak_state_bits for r in recs)),
                     array_flops=float(statistics.median(r.array_flops for r in recs)),
+                    e_post_shift_censored=med_e_post_censored,
                 )
             )
         frontier: list[SecondaryParetoPoint] = []
@@ -637,6 +719,9 @@ class ResourceLedger:
             sync_meta=sync_meta,
             disqualified=bool(disqualified),
             audit_failure_reason=audit_failure_reason,
+            recovered=experience.recovered,
+            t_rec_censored=experience.t_rec_censored,
+            e_post_shift_censored=experience.e_post_shift_censored,
         )
 
     def add_record(
