@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "general-intelligence-testbed"
+name = "adaptation-frontier-testbed"
 version = "0.1.0"
 description = "Non-anthropocentric intelligence evaluation testbed and resource accounting ledger"
 requires-python = ">=3.14"

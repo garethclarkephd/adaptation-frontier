@@ -1,5 +1,5 @@
 ---
-project: general-intelligence
+project: adaptation-frontier
 ---
 
 # Universal Intelligence Test and Architectural Backtracking Specification

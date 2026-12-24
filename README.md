@@ -1,8 +1,8 @@
-# General Intelligence: From Evaluation Protocol to Model Architecture
+# Adaptation Frontier: Measuring Adaptation Under Metered Prior, Experience, and Compute Budgets
 
-This repository defines a substrate-independent intelligence test and a deterministic Python testbed designed to work
-backward from measurable adaptation bottlenecks to model architecture requirements, challenging transformers alongside
-non-transformer neural networks and non-neural substrates on a common resource frontier.
+This repository defines a closed-loop evaluation protocol and deterministic Python testbed that measures how agents
+adapt across unlabelled discrete, continuous, and relational environments on a shared Pareto frontier of viability,
+prior bits, online experience bits, compute, and state memory.
 
 ## Motivation
 
@@ -83,7 +83,6 @@ and OS process RSS stay segregated in `telemetry.jsonl`.
 
 - `docs/specs/` — Formal protocol specification ([`2026-12-06-universal-intelligence-test-design.md`](docs/specs/2026-12-06-universal-intelligence-test-design.md)).
 - `docs/audits/` — Anti-circularity audit ([`2026-12-06-anti-circularity-audit.md`](docs/audits/2026-12-06-anti-circularity-audit.md)), adversarial review logs ([`2026-12-06-plan-adversarial-review.md`](docs/audits/2026-12-06-plan-adversarial-review.md)), and calibration sweep profile ([`2026-12-08-calibration-sweep.md`](docs/audits/2026-12-08-calibration-sweep.md)).
-- `docs/plans/` — Subsystem implementation plans ([`2026-12-06-subsystem-2-testbed.md`](docs/plans/2026-12-06-subsystem-2-testbed.md)).
 - `testbed/` — Core schemas, canonical CBOR, deterministic RNG, `ChannelProtocol`, world families (`worlds/`), `SolvabilityGate`, `SelfModelProbe`, `ResourceLedger`, external metering, Windows sandbox runner, reference smoke agents, and CLI.
 - `configs/` — Reproducible suite configurations (`smoke.json`).
 - `scripts/` — Automation scripts (`calibration_sweep.py`).
@@ -99,9 +98,9 @@ byte-identical across runs.
 ## Licence and Citation
 
 Code under `testbed/`, `scripts/`, `tests/`, and `configs/` is licensed under the MIT License
-([`LICENSE`](LICENSE)). Specifications, audits, plans, and prose documentation under `docs/`, `scratch/`, and
+([`LICENSE`](LICENSE)). Specifications, audits, and prose documentation under `docs/`, `scratch/`, and
 `README.md` are licensed under Creative Commons Attribution 4.0 International
 ([`LICENSE-DOCS`](LICENSE-DOCS)).
 
-If you reference the protocol or testbed, cite Gareth Clarke (2026), *General Intelligence: From Evaluation Protocol
-to Model Architecture*, `https://github.com/nanogareth/general-intelligence`.
+If you reference the protocol or testbed, cite Gareth Clarke (2026), *Adaptation Frontier: Measuring Adaptation
+Under Metered Prior, Experience, and Compute Budgets*, `https://github.com/nanogareth/adaptation-frontier`.
