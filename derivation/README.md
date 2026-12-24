@@ -1,5 +1,5 @@
 ---
-project: general-intelligence
+project: adaptation-frontier
 subsystem: 3
 status: draft — pending Subsystem 3 spec lock
 license: CC-BY-4.0

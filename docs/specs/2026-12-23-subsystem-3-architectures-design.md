@@ -1,5 +1,5 @@
 ---
-project: general-intelligence
+project: adaptation-frontier
 subsystem: 3
 status: proposed — pending sign-off
 spec: docs/specs/2026-12-06-universal-intelligence-test-design.md
@@ -146,7 +146,7 @@ Every held-out verdict is emitted by a standalone deterministic script `scripts/
 
 ## 5. Rollout Sequence
 
-1. **Prep PR (companion plan):** [`docs/plans/2026-12-23-subsystem-3-testbed-prep-plan.md`](../plans/2026-12-23-subsystem-3-testbed-prep-plan.md) — close the concrete `testbed/` blockers while keeping all 39 existing tests passing.
+1. **Prep PR (completed):** Close the concrete `testbed/` blockers (external agent loading, read-only codec/facade, disembodied isolation, disjoint splits, multi-fault probes, full-metric bootstrap CIs, and `PeakStateMeter` read-only cache) while keeping all existing tests passing. (Working implementation plan excluded from the public repository.)
 2. **Wave 2 (parallel worktrees once prep merges):**
    - Level A (`a1_tx_small`, `a1_tx_large`, `a2_tx_online`, `a3_tx_window`, `a3_tx_linattn` + `train.py` manifests).
    - Level B (`b1_ssm_consolidate`, `b2_adaptive_rnn`, `b3_rel_mpnn`, `b4_dual_boundary`).

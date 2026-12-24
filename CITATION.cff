@@ -1,32 +1,32 @@
 cff-version: 1.2.0
-title: "General Intelligence: From Evaluation Protocol to Model Architecture"
+title: "Adaptation Frontier: Measuring Adaptation Under Metered Prior, Experience, and Compute Budgets"
 message: >-
   If you reference this evaluation protocol, specification, or testbed, please
   cite it using the metadata below. Dual licensing: code under testbed/,
   scripts/, tests/, and configs/ is licensed under MIT (LICENSE); specifications,
-  audits, plans, and documentation under docs/, scratch/, and README.md are
+  audits, and documentation under docs/, scratch/, and README.md are
   licensed under CC-BY-4.0 (LICENSE-DOCS).
 type: software
 authors:
   - family-names: Clarke
     given-names: Gareth
-repository-code: "https://github.com/nanogareth/general-intelligence"
-url: "https://github.com/nanogareth/general-intelligence"
+repository-code: "https://github.com/nanogareth/adaptation-frontier"
+url: "https://github.com/nanogareth/adaptation-frontier"
 version: "0.1.0"
 date-released: 2026-12-22
 license:
   - MIT
   - CC-BY-4.0
 abstract: >-
-  A substrate-independent intelligence evaluation protocol and deterministic
-  Python testbed measuring closed-loop adaptation across opaque observation and
-  action channels with explicit accounting for prior bits, online experience
-  bits, externally metered compute, and state memory. Evaluated worlds span
-  discrete causal automata (Class D), coupled nonlinear continuous control
-  systems with action lag (Class C), and compositional relational rewrite
-  systems (Class R) under masked-viability channels.
+  An evaluation protocol and deterministic Python testbed measuring closed-loop
+  adaptation across opaque observation and action channels with explicit
+  accounting for prior bits, online experience bits, externally metered compute,
+  and state memory. Evaluated worlds span discrete causal automata (Class D),
+  coupled nonlinear continuous control systems with action lag (Class C), and
+  compositional relational rewrite systems (Class R) under masked-viability
+  channels.
 keywords:
-  - general-intelligence
+  - adaptation-frontier
   - evaluation-protocol
   - substrate-independent
   - algorithmic-information-theory
