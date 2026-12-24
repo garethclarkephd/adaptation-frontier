@@ -4,14 +4,14 @@ message: >-
   If you reference this evaluation protocol, specification, or testbed, please
   cite it using the metadata below. Dual licensing: code under testbed/,
   scripts/, tests/, and configs/ is licensed under MIT (LICENSE); specifications,
-  audits, and documentation under docs/, scratch/, and README.md are
+  audits, and documentation under docs/ and README.md are
   licensed under CC-BY-4.0 (LICENSE-DOCS).
 type: software
 authors:
   - family-names: Clarke
     given-names: Gareth
-repository-code: "https://github.com/nanogareth/adaptation-frontier"
-url: "https://github.com/nanogareth/adaptation-frontier"
+repository-code: "https://github.com/garethclarkephd/adaptation-frontier"
+url: "https://github.com/garethclarkephd/adaptation-frontier"
 version: "0.1.0"
 date-released: 2026-12-22
 license:
