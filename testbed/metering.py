@@ -885,10 +885,272 @@ def _normalize_for_state_cbor(obj: Any, seen: set[int]) -> Any:
         seen.discard(obj_id)
 
 
+_MAX_IMMUTABLE_CACHE_ENTRIES = 1024
+
+
+def _cbor_head_len(value: int) -> int:
+    if value < 24:
+        return 1
+    if value < 256:
+        return 2
+    if value < 65536:
+        return 3
+    if value < 4294967296:
+        return 5
+    if value < 18446744073709551616:
+        return 9
+    raise ValueError(f"CBOR integer out of 64-bit range: {value}")
+
+
+def _cbor_int_len(value: int) -> int:
+    if value >= 0:
+        return _cbor_head_len(value)
+    return _cbor_head_len(-1 - value)
+
+
+def _cbor_str_len(value: str) -> int:
+    raw_len = len(value.encode("utf-8"))
+    return _cbor_head_len(raw_len) + raw_len
+
+
+_CBOR_NONFINITE_F64_LEN = 1 + _cbor_str_len("nonfinite_f64") + _cbor_head_len(8) + 8
+_CBOR_SET_PREFIX_LEN = 1 + _cbor_str_len("set")
+_CBOR_TYPE_KEY_LEN = _cbor_str_len("__type__")
+_CBOR_DICT_KEY_LEN = _cbor_str_len("__dict__")
+_CBOR_CYCLE_PREFIX_LEN = 1 + _cbor_str_len("cycle_ref")
+
+
+def _is_readonly_ndarray(arr: _np.ndarray) -> bool:
+    """Return True when arr is a non-object ndarray flagged read-only (safe for CBOR length caching)."""
+    if type(arr) is not _np.ndarray or arr.flags.writeable or arr.dtype.hasobject:
+        return False
+    seen_bases: set[int] = set()
+    base = arr.base
+    while base is not None:
+        base_id = id(base)
+        if base_id in seen_bases:
+            return False
+        seen_bases.add(base_id)
+        if isinstance(base, _np.ndarray):
+            if type(base) is not _np.ndarray or base.dtype.hasobject:
+                return False
+            base = base.base
+        elif type(base) is bytes:
+            return True
+        else:
+            return False
+    return True
+
+
+def _walk_canonical_state_bytes(
+    obj: Any,
+    prev_cache: dict[int, tuple[Any, ...]],
+    next_cache: dict[int, tuple[Any, ...]],
+    seen: set[int],
+    max_entries: int,
+    stats: list[int],
+    torch_mod: Any,
+) -> int:
+    """Module-level recursive CBOR length walker (avoids closure reference cycles under tracemalloc)."""
+    if obj is None or isinstance(obj, bool):
+        return 1
+    if isinstance(obj, int):
+        return _cbor_int_len(obj)
+    if isinstance(obj, str):
+        return _cbor_str_len(obj)
+    if isinstance(obj, bytes):
+        if type(obj) is bytes and max_entries > 0:
+            obj_id = id(obj)
+            entry = next_cache.get(obj_id)
+            if entry is not None and entry[0] is obj and len(entry) == 2:
+                stats[0] += 1
+                return entry[1]
+            entry = prev_cache.get(obj_id)
+            if entry is not None and entry[0] is obj and len(entry) == 2:
+                if len(next_cache) < max_entries:
+                    next_cache[obj_id] = entry
+                stats[0] += 1
+                return entry[1]
+            stats[1] += 1
+            encoded_len = _cbor_head_len(len(obj)) + len(obj)
+            if len(next_cache) < max_entries:
+                next_cache[obj_id] = (obj, encoded_len)
+            return encoded_len
+        return _cbor_head_len(len(obj)) + len(obj)
+    if isinstance(obj, bytearray):
+        return _cbor_head_len(len(obj)) + len(obj)
+    if isinstance(obj, float):
+        if math.isfinite(obj):
+            return 9
+        return _CBOR_NONFINITE_F64_LEN
+    if isinstance(obj, _np.generic):
+        return _walk_canonical_state_bytes(
+            obj.item(), prev_cache, next_cache, seen, max_entries, stats, torch_mod
+        )
+    if isinstance(obj, MeteredArrayProxy) or isinstance(obj, _np.ndarray):
+        arr = _unwrap_proxy_data(obj) if isinstance(obj, MeteredArrayProxy) else obj
+        if max_entries > 0 and _is_readonly_ndarray(arr):
+            arr_id = id(arr)
+            dtype_str = arr.dtype.str
+            shape = arr.shape
+            nbytes = arr.nbytes
+            entry = next_cache.get(arr_id)
+            if (
+                entry is not None
+                and entry[0] is arr
+                and len(entry) == 5
+                and entry[2] == dtype_str
+                and entry[3] == shape
+                and entry[4] == nbytes
+            ):
+                stats[0] += 1
+                return entry[1]
+            entry = prev_cache.get(arr_id)
+            if (
+                entry is not None
+                and entry[0] is arr
+                and len(entry) == 5
+                and entry[2] == dtype_str
+                and entry[3] == shape
+                and entry[4] == nbytes
+            ):
+                if len(next_cache) < max_entries:
+                    next_cache[arr_id] = entry
+                stats[0] += 1
+                return entry[1]
+            stats[1] += 1
+            encoded_len = len(
+                canonical_cbor_dumps(("ndarray", dtype_str, list(shape), arr.tobytes()))
+            )
+            if len(next_cache) < max_entries:
+                next_cache[arr_id] = (arr, encoded_len, dtype_str, shape, nbytes)
+            return encoded_len
+        return len(
+            canonical_cbor_dumps(("ndarray", arr.dtype.str, list(arr.shape), arr.tobytes()))
+        )
+    if torch_mod is not None and isinstance(obj, torch_mod.Tensor):  # pragma: no cover
+        t_cpu = obj.detach().cpu().contiguous()
+        return len(
+            canonical_cbor_dumps(
+                ("tensor", str(t_cpu.dtype), list(t_cpu.shape), t_cpu.numpy().tobytes())
+            )
+        )
+
+    obj_id = id(obj)
+    if obj_id in seen:
+        return _CBOR_CYCLE_PREFIX_LEN + _cbor_str_len(type(obj).__name__)
+    seen.add(obj_id)
+    try:
+        if isinstance(obj, (list, tuple)):
+            total = _cbor_head_len(len(obj))
+            for item in obj:
+                total += _walk_canonical_state_bytes(
+                    item, prev_cache, next_cache, seen, max_entries, stats, torch_mod
+                )
+            return total
+        if isinstance(obj, (set, frozenset)):
+            total = _CBOR_SET_PREFIX_LEN + _cbor_head_len(len(obj))
+            for item in obj:
+                total += _walk_canonical_state_bytes(
+                    item, prev_cache, next_cache, seen, max_entries, stats, torch_mod
+                )
+            return total
+        if isinstance(obj, dict):
+            dedup = {str(k): v for k, v in obj.items()}
+            total = _cbor_head_len(len(dedup))
+            for k_str, v in dedup.items():
+                total += _cbor_str_len(k_str) + _walk_canonical_state_bytes(
+                    v, prev_cache, next_cache, seen, max_entries, stats, torch_mod
+                )
+            return total
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            fields = dataclasses.fields(obj)
+            total = _cbor_head_len(len(fields))
+            for f in fields:
+                total += _cbor_str_len(f.name) + _walk_canonical_state_bytes(
+                    getattr(obj, f.name), prev_cache, next_cache, seen, max_entries, stats, torch_mod
+                )
+            return total
+        try:
+            obj_dict = getattr(obj, "__dict__", None)
+        except PermissionError:
+            obj_dict = None
+        if isinstance(obj_dict, dict):
+            inner_dedup = {str(k): v for k, v in obj_dict.items()}
+            inner_total = _cbor_head_len(len(inner_dedup))
+            for k_str, v in inner_dedup.items():
+                inner_total += _cbor_str_len(k_str) + _walk_canonical_state_bytes(
+                    v, prev_cache, next_cache, seen, max_entries, stats, torch_mod
+                )
+            return (
+                1
+                + _CBOR_TYPE_KEY_LEN
+                + _cbor_str_len(type(obj).__name__)
+                + _CBOR_DICT_KEY_LEN
+                + inner_total
+            )
+        return _cbor_str_len(repr(obj))
+    finally:
+        seen.discard(obj_id)
+
+
+def _canonical_state_bytes_with_cache(
+    state: Any,
+    prev_cache: dict[int, tuple[Any, ...]],
+    max_entries: int,
+) -> tuple[int, dict[int, tuple[Any, ...]], int, int]:
+    """Compute exact canonical CBOR byte length, reusing cached read-only leaf buffers.
+
+    Cache entries store a strong reference to the immutable buffer object so CPython cannot
+    reuse id() during a step or across adjacent steps. Only entries visited in the current
+    walk are kept in next_cache, so dropped buffers are released immediately on end_window().
+    """
+    next_cache: dict[int, tuple[Any, ...]] = {}
+    seen: set[int] = set()
+    stats = [0, 0]
+    torch_mod = _get_loaded_torch()
+    total = _walk_canonical_state_bytes(
+        state, prev_cache, next_cache, seen, max_entries, stats, torch_mod
+    )
+    return total, next_cache, stats[0], stats[1]
+
+
 def canonical_serialized_state_bytes(state: Any) -> int:
     """Deterministic byte length of canonically CBOR-serialized agent state."""
     normalized = _normalize_for_state_cbor(state, set())
     return len(canonical_cbor_dumps(normalized))
+
+
+def _walk_untracked_tensor_bytes(obj: Any, torch_mod: Any, seen: set[int]) -> int:
+    """Module-level recursive tensor-size walker (avoids closure reference cycles under tracemalloc)."""
+    obj_id = id(obj)
+    if obj_id in seen:
+        return 0
+    seen.add(obj_id)
+    if isinstance(obj, torch_mod.Tensor):
+        return int(obj.element_size() * obj.nelement())
+    if isinstance(obj, MeteredArrayProxy):
+        return 0
+    total = 0
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        for item in obj:
+            total += _walk_untracked_tensor_bytes(item, torch_mod, seen)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            total += _walk_untracked_tensor_bytes(k, torch_mod, seen)
+            total += _walk_untracked_tensor_bytes(v, torch_mod, seen)
+    elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        for f in dataclasses.fields(obj):
+            total += _walk_untracked_tensor_bytes(getattr(obj, f.name), torch_mod, seen)
+    else:
+        try:
+            obj_dict = getattr(obj, "__dict__", None)
+        except PermissionError:
+            obj_dict = None
+        if isinstance(obj_dict, dict):
+            for v in obj_dict.values():
+                total += _walk_untracked_tensor_bytes(v, torch_mod, seen)
+    return total
 
 
 def untracked_tensor_bytes(state: Any) -> int:
@@ -900,41 +1162,7 @@ def untracked_tensor_bytes(state: Any) -> int:
     torch_mod = _get_loaded_torch()
     if torch_mod is None:
         return 0
-    seen: set[int] = set()
-    total = 0
-
-    def _walk(obj: Any) -> None:
-        nonlocal total
-        obj_id = id(obj)
-        if obj_id in seen:
-            return
-        seen.add(obj_id)
-        if isinstance(obj, torch_mod.Tensor):
-            total += int(obj.element_size() * obj.nelement())
-            return
-        if isinstance(obj, MeteredArrayProxy):
-            return
-        if isinstance(obj, (list, tuple, set, frozenset)):
-            for item in obj:
-                _walk(item)
-        elif isinstance(obj, dict):
-            for k, v in obj.items():
-                _walk(k)
-                _walk(v)
-        elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            for f in dataclasses.fields(obj):
-                _walk(getattr(obj, f.name))
-        else:
-            try:
-                obj_dict = getattr(obj, "__dict__", None)
-            except PermissionError:
-                obj_dict = None
-            if isinstance(obj_dict, dict):
-                for v in obj_dict.values():
-                    _walk(v)
-
-    _walk(state)
-    return total
+    return _walk_untracked_tensor_bytes(state, torch_mod, set())
 
 
 class PeakStateMeter:
@@ -947,11 +1175,15 @@ class PeakStateMeter:
         )
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_cache_entries: int = _MAX_IMMUTABLE_CACHE_ENTRIES) -> None:
         self._we_started_tracemalloc: bool = False
         self._baseline_bytes: int = 0
         self.peak_state_bits: int = 0
         self.last_step_state_bits: int = 0
+        self._immutable_cache: dict[int, tuple[Any, ...]] = {}
+        self._max_cache_entries: int = max(0, int(max_cache_entries))
+        self._cache_hits: int = 0
+        self._cache_misses: int = 0
 
     def start(self) -> None:
         if not tracemalloc.is_tracing():
@@ -963,11 +1195,26 @@ class PeakStateMeter:
             self._baseline_bytes = tracemalloc.get_traced_memory()[0]
         self.peak_state_bits = 0
         self.last_step_state_bits = 0
+        self._immutable_cache.clear()
+        self._cache_hits = 0
+        self._cache_misses = 0
 
     def stop(self) -> None:
+        self._immutable_cache.clear()
         if self._we_started_tracemalloc and tracemalloc.is_tracing():
             tracemalloc.stop()
         self._we_started_tracemalloc = False
+
+    def _measure_serialized_bytes(self, state: Any) -> int:
+        serialized_bytes, next_cache, hits, misses = _canonical_state_bytes_with_cache(
+            state,
+            self._immutable_cache,
+            self._max_cache_entries,
+        )
+        self._immutable_cache = next_cache
+        self._cache_hits += hits
+        self._cache_misses += misses
+        return serialized_bytes
 
     def begin_window(self) -> None:
         """Call strictly before agent init() or step(), outside IPC."""
@@ -979,7 +1226,7 @@ class PeakStateMeter:
         """Call strictly after agent init() or step(), prior to IPC serialization."""
         _, peak_bytes = tracemalloc.get_traced_memory()
         step_tracemalloc_peak = max(0, int(peak_bytes) - self._baseline_bytes)
-        serialized_bytes = canonical_serialized_state_bytes(state)
+        serialized_bytes = self._measure_serialized_bytes(state)
         untracked_bytes = untracked_tensor_bytes(state)
         step_bits = 8 * max(serialized_bytes, step_tracemalloc_peak + untracked_bytes)
         self.last_step_state_bits = step_bits

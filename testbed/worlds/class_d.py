@@ -641,6 +641,9 @@ class DiscreteAutomataWorld(WorldBase):
         lam: float = 0.0,
         window: int = 50,
         _laws: _WorldLaws | None = None,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> None:
         if tier not in _TIER_CONFIGS:
             raise ValueError(f"Unknown tier: {tier!r}")
@@ -669,14 +672,30 @@ class DiscreteAutomataWorld(WorldBase):
 
         self._root = SeedStream(self.seed)
         if _laws is None:
-            shift_rng = self._root.child("shifts").numpy_rng()
-            shift_ticks = schedule_shifts(
-                shift_rng, horizon=self.horizon, lam=self.lam, window=self.window
-            )
-            regimes = tuple(
-                _build_regime(self._root.child("regime", idx), cfg)
-                for idx in range(len(shift_ticks) + 1)
-            )
+            if shift_ticks_override is not None:
+                shift_ticks = tuple(int(t) for t in shift_ticks_override)
+            else:
+                shift_rng = self._root.child("shifts").numpy_rng()
+                shift_ticks = schedule_shifts(
+                    shift_rng, horizon=self.horizon, lam=self.lam, window=self.window
+                )
+            if revert_after_shifts is not None:
+                if revert_after_shifts < 1 or len(shift_ticks) != revert_after_shifts + 1:
+                    raise ValueError(
+                        f"Recurrent schedule expects {revert_after_shifts + 1} shift ticks, "
+                        f"got {len(shift_ticks)}"
+                    )
+                base_regimes = tuple(
+                    _build_regime(self._root.child("regime", idx), cfg)
+                    for idx in range(revert_after_shifts + 1)
+                )
+                regime_indices = [0] + list(range(1, revert_after_shifts + 1)) + [0]
+                regimes = tuple(base_regimes[idx] for idx in regime_indices)
+            else:
+                regimes = tuple(
+                    _build_regime(self._root.child("regime", idx), cfg)
+                    for idx in range(len(shift_ticks) + 1)
+                )
             self._laws = _WorldLaws(
                 tier=tier,
                 cfg=cfg,
@@ -856,6 +875,9 @@ class DiscreteAutomataFamily:
         horizon: int = 400,
         lam: float = 0.0,
         window: int = 50,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> DiscreteAutomataWorld:
         """Sample a deterministic Class D world instance for the given tier and seed."""
         return DiscreteAutomataWorld(
@@ -864,6 +886,8 @@ class DiscreteAutomataFamily:
             horizon=horizon,
             lam=lam,
             window=window,
+            shift_ticks_override=shift_ticks_override,
+            revert_after_shifts=revert_after_shifts,
         )
 
     @classmethod
@@ -874,6 +898,9 @@ class DiscreteAutomataFamily:
         horizon: int = 400,
         lam: float = 0.0,
         window: int = 50,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> DiscreteAutomataWorld:
         """Generate a deterministic Class D world instance (alias for sample)."""
         return cls.sample(
@@ -882,4 +909,6 @@ class DiscreteAutomataFamily:
             horizon=horizon,
             lam=lam,
             window=window,
+            shift_ticks_override=shift_ticks_override,
+            revert_after_shifts=revert_after_shifts,
         )

@@ -687,6 +687,9 @@ class ContinuousControlFamily:
         lam: float = 0.0,
         lag_ticks: int | None = None,
         window: int = _SHIFT_WINDOW,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> ContinuousControlWorld:
         if tier not in _TIER_CONFIGS:
             raise ValueError(f"Unknown tier: {tier!r}")
@@ -699,16 +702,31 @@ class ContinuousControlFamily:
 
         stream = SeedStream(seed)
         # Keep shift schedule independent of tier for fixed (seed, horizon, lam) so L_g stays ordered.
-        shift_rng = stream.child("class_c", "shifts").numpy_rng()
-        shift_ticks = schedule_shifts(shift_rng, horizon=horizon, lam=lam, window=int(window))
+        if shift_ticks_override is not None:
+            shift_ticks = tuple(int(t) for t in shift_ticks_override)
+        else:
+            shift_rng = stream.child("class_c", "shifts").numpy_rng()
+            shift_ticks = schedule_shifts(shift_rng, horizon=horizon, lam=lam, window=int(window))
 
         param_rng = stream.child("class_c", "params", tier).numpy_rng()
         m = cfg.half_dim
         d = 2 * m
         basis = _haar_orthogonal(param_rng, d)
 
-        n_regimes = 1 + len(shift_ticks)
-        regimes = tuple(_sample_regime(param_rng, cfg, basis) for _ in range(n_regimes))
+        if revert_after_shifts is not None:
+            if revert_after_shifts < 1 or len(shift_ticks) != revert_after_shifts + 1:
+                raise ValueError(
+                    f"Recurrent schedule expects {revert_after_shifts + 1} shift ticks, "
+                    f"got {len(shift_ticks)}"
+                )
+            base_regimes = tuple(
+                _sample_regime(param_rng, cfg, basis) for _ in range(revert_after_shifts + 1)
+            )
+            regime_indices = [0] + list(range(1, revert_after_shifts + 1)) + [0]
+            regimes = tuple(base_regimes[idx] for idx in regime_indices)
+        else:
+            n_regimes = 1 + len(shift_ticks)
+            regimes = tuple(_sample_regime(param_rng, cfg, basis) for _ in range(n_regimes))
 
         bounds_list: list[tuple[float, float]] = []
         for _ in range(m):

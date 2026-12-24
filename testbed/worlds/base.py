@@ -36,6 +36,33 @@ def schedule_shifts(
     return tuple(shifts)
 
 
+def schedule_recurrent_shifts(
+    horizon: int,
+    window: int = 50,
+    revert_after_shifts: int = 1,
+) -> tuple[int, ...]:
+    """Compute deterministic evenly spaced shift ticks for A -> B_1 .. B_k -> A recurrence.
+
+    Enforces spacing >= 2 * window before the first shift, between consecutive shifts,
+    and after the final shift before horizon.
+    """
+    if isinstance(revert_after_shifts, bool) or not isinstance(revert_after_shifts, int):
+        raise ValueError(f"revert_after_shifts must be an int, got {revert_after_shifts!r}")
+    if revert_after_shifts < 1:
+        raise ValueError(f"revert_after_shifts must be >= 1, got {revert_after_shifts}")
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    n_segments = revert_after_shifts + 2
+    min_spacing = 2 * window
+    if horizon < n_segments * min_spacing:
+        raise ValueError(
+            f"horizon {horizon} too short for {revert_after_shifts} intermediate shift(s) "
+            f"with window={window} (need >= {n_segments * min_spacing})"
+        )
+    step = horizon // n_segments
+    return tuple(step * i for i in range(1, n_segments))
+
+
 class LawOracle(ABC):
     """Privileged world-law policy and channel-filtered predictive log-loss evaluator."""
 

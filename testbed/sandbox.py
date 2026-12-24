@@ -54,12 +54,23 @@ APPROVED_STDLIB_MODULES: frozenset[str] = frozenset(
         "__future__",
         "math",
         "random",
+        "struct",
         "collections",
         "collections.abc",
         "itertools",
         "functools",
         "typing",
         "dataclasses",
+    }
+)
+
+SANCTIONED_STRUCT_EXPORTS: frozenset[str] = frozenset(
+    {
+        "unpack",
+        "unpack_from",
+        "iter_unpack",
+        "calcsize",
+        "error",
     }
 )
 
@@ -162,6 +173,7 @@ SANCTIONED_NUMPY_EXPORTS: frozenset[str] = frozenset(
         "ones_like",
         "empty_like",
         "full_like",
+        "frombuffer",
         # Elementwise arithmetic & math
         "add",
         "subtract",
@@ -169,17 +181,23 @@ SANCTIONED_NUMPY_EXPORTS: frozenset[str] = frozenset(
         "divide",
         "true_divide",
         "floor_divide",
+        "remainder",
         "power",
         "exp",
         "log",
         "log2",
         "log10",
         "tanh",
+        "sinh",
+        "cosh",
         "sin",
         "cos",
+        "arctan2",
         "sqrt",
         "abs",
         "absolute",
+        "negative",
+        "positive",
         "clip",
         "maximum",
         "minimum",
@@ -188,13 +206,29 @@ SANCTIONED_NUMPY_EXPORTS: frozenset[str] = frozenset(
         "ceil",
         "round",
         "square",
+        # Comparisons, logical & finiteness helpers
+        "equal",
+        "not_equal",
+        "less",
+        "greater",
+        "less_equal",
+        "greater_equal",
+        "logical_and",
+        "logical_or",
+        "logical_not",
+        "isnan",
+        "isfinite",
+        "isinf",
+        "nan_to_num",
         # Reductions & shape manipulation
         "sum",
         "mean",
+        "median",
         "std",
         "var",
         "argmax",
         "argmin",
+        "argpartition",
         "min",
         "max",
         "where",
@@ -222,6 +256,7 @@ SANCTIONED_NUMPY_EXPORTS: frozenset[str] = frozenset(
         "matmul",
         "dot",
         "einsum",
+        "einsum_path",
         "outer",
         "inner",
         "vdot",
@@ -299,6 +334,18 @@ class ASTImportGuard:
         except SyntaxError as exc:
             return [f"{filename}: syntax error: {exc}"]
 
+        # Collect local module aliases so struct.pack / np.load style accesses are caught statically.
+        struct_aliases: set[str] = set()
+        numpy_aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if alias.name == "struct":
+                        struct_aliases.add(bound)
+                    elif alias.name == "numpy":
+                        numpy_aliases.add(bound)
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -335,7 +382,12 @@ class ASTImportGuard:
                         )
                         continue
                     sub_full = f"{mod}.{alias.name}"
-                    if mod == "numpy":
+                    if mod == "struct":
+                        if alias.name not in SANCTIONED_STRUCT_EXPORTS:
+                            violations.append(
+                                f"{filename}:{node.lineno}: blocked struct symbol {sub_full!r}"
+                            )
+                    elif mod == "numpy":
                         if alias.name not in SANCTIONED_NUMPY_EXPORTS:
                             violations.append(
                                 f"{filename}:{node.lineno}: blocked numpy symbol {sub_full!r}"
@@ -360,6 +412,21 @@ class ASTImportGuard:
                     violations.append(
                         f"{filename}:{node.lineno}: blocked attribute access {node.attr!r}"
                     )
+                elif isinstance(node.value, ast.Name):
+                    if (
+                        node.value.id in struct_aliases
+                        and node.attr not in SANCTIONED_STRUCT_EXPORTS
+                    ):
+                        violations.append(
+                            f"{filename}:{node.lineno}: blocked struct symbol 'struct.{node.attr}'"
+                        )
+                    elif (
+                        node.value.id in numpy_aliases
+                        and node.attr not in SANCTIONED_NUMPY_EXPORTS
+                    ):
+                        violations.append(
+                            f"{filename}:{node.lineno}: blocked numpy symbol 'numpy.{node.attr}'"
+                        )
 
         return violations
 
@@ -560,6 +627,50 @@ class _MeteredRandomGenerator:
         object.__getattribute__(self, "_rng").shuffle(raw_x, axis=axis)
 
 
+# Pre-computed safe dtype & finfo tables (avoids NumPy 2.x lazy numpy._core imports after sys.modules purge).
+_SAFE_FROMBUFFER_DTYPES: dict[Any, _real_np.dtype[Any]] = {}
+for _dt_name, _dt_scalar in (
+    ("float16", _real_np.float16),
+    ("float32", _real_np.float32),
+    ("float64", _real_np.float64),
+    ("int8", _real_np.int8),
+    ("int16", _real_np.int16),
+    ("int32", _real_np.int32),
+    ("int64", _real_np.int64),
+    ("uint8", _real_np.uint8),
+    ("uint16", _real_np.uint16),
+    ("uint32", _real_np.uint32),
+    ("uint64", _real_np.uint64),
+    ("bool_", _real_np.bool_),
+    ("complex64", _real_np.complex64),
+    ("complex128", _real_np.complex128),
+):
+    _dt_base = _real_np.dtype(_dt_scalar)
+    _SAFE_FROMBUFFER_DTYPES[_dt_scalar] = _dt_base
+    _SAFE_FROMBUFFER_DTYPES[_dt_base] = _dt_base
+    _SAFE_FROMBUFFER_DTYPES[_dt_name] = _dt_base
+    _SAFE_FROMBUFFER_DTYPES[f"{_dt_base.kind}{_dt_base.itemsize}"] = _dt_base
+    if _dt_base.byteorder in ("<", ">", "="):
+        for _bo in ("<", ">", "="):
+            _bo_dt = _dt_base.newbyteorder(_bo)
+            _SAFE_FROMBUFFER_DTYPES[_bo_dt] = _bo_dt
+            _SAFE_FROMBUFFER_DTYPES[f"{_bo}{_dt_base.kind}{_dt_base.itemsize}"] = _bo_dt
+_SAFE_FROMBUFFER_DTYPES[float] = _real_np.dtype(_real_np.float64)
+_SAFE_FROMBUFFER_DTYPES[int] = _real_np.dtype(_real_np.int64)
+_SAFE_FROMBUFFER_DTYPES[bool] = _real_np.dtype(_real_np.bool_)
+_SAFE_FROMBUFFER_DTYPES[complex] = _real_np.dtype(_real_np.complex128)
+_SAFE_FROMBUFFER_DTYPES["float"] = _real_np.dtype(_real_np.float64)
+_SAFE_FROMBUFFER_DTYPES["int"] = _real_np.dtype(_real_np.int64)
+_SAFE_FROMBUFFER_DTYPES["bool"] = _real_np.dtype(_real_np.bool_)
+_SAFE_FROMBUFFER_DTYPES["complex"] = _real_np.dtype(_real_np.complex128)
+
+_SAFE_FINFOS: dict[Any, Any] = {
+    _real_np.float16: _real_np.finfo(_real_np.float16),
+    _real_np.float32: _real_np.finfo(_real_np.float32),
+    _real_np.float64: _real_np.finfo(_real_np.float64),
+}
+
+
 def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleType:
     """Build a sanitized numpy facade wrapping outputs in MeteredArrayProxy and omitting .linalg."""
     active_counter = counter if counter is not None else FlopCounter()
@@ -650,6 +761,136 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
         ]
         return _real_np.einsum(*wrapped_ops, **kwargs)
 
+    def _frombuffer(
+        buffer: Any,
+        dtype: Any = float,
+        count: int = -1,
+        offset: int = 0,
+    ) -> MeteredArrayProxy:
+        if not isinstance(buffer, (bytes, bytearray, memoryview)):
+            raise TypeError(
+                "frombuffer() only accepts bytes, bytearray, or memoryview in sandbox"
+            )
+        try:
+            dt = _SAFE_FROMBUFFER_DTYPES[dtype]
+        except (KeyError, TypeError):
+            raise ValueError(
+                f"Disallowed dtype for frombuffer() in sandbox: {dtype!r}"
+            ) from None
+        arr = _real_np.frombuffer(buffer, dtype=dt, count=count, offset=offset).copy()
+        return MeteredArrayProxy(arr, active_counter)
+
+    def _argpartition(
+        a: Any,
+        kth: Any,
+        axis: int | None = -1,
+        kind: str = "introselect",
+        order: Any = None,
+    ) -> MeteredArrayProxy:
+        raw = _unwrap_proxy_data(_ensure_proxy(a, active_counter))
+        res = _real_np.argpartition(raw, kth, axis=axis, kind=kind, order=order)
+        if raw.size > 0:
+            active_counter.add(int(raw.size))
+        return MeteredArrayProxy(res, active_counter)
+
+    def _replace_nonfinite(
+        target: _real_np.ndarray,
+        nan_val: float,
+        pos_val: float,
+        neg_val: float,
+    ) -> None:
+        nan_mask = _real_np.isnan(target)
+        inf_mask = _real_np.isinf(target)
+        pos_mask = _real_np.logical_and(inf_mask, _real_np.greater(target, 0))
+        neg_mask = _real_np.logical_and(inf_mask, _real_np.less(target, 0))
+        if target.ndim == 0:
+            if bool(nan_mask):
+                target[()] = nan_val
+            elif bool(pos_mask):
+                target[()] = pos_val
+            elif bool(neg_mask):
+                target[()] = neg_val
+        else:
+            target[nan_mask] = nan_val
+            target[pos_mask] = pos_val
+            target[neg_mask] = neg_val
+
+    def _nan_to_num(
+        x: Any,
+        copy: bool = True,
+        nan: float = 0.0,
+        posinf: float | None = None,
+        neginf: float | None = None,
+    ) -> Any:
+        # Pure ufunc implementation avoids NumPy 2.x lazy numpy._core imports after purge.
+        proxy = _ensure_proxy(x, active_counter)
+        raw = _unwrap_proxy_data(proxy)
+        out = raw.copy() if copy else raw
+        if out.dtype.kind in ("f", "c"):
+            f_type = (
+                out.dtype.type
+                if out.dtype.kind == "f"
+                else (_real_np.float32 if out.dtype == _real_np.complex64 else _real_np.float64)
+            )
+            finfo = _SAFE_FINFOS.get(f_type, _SAFE_FINFOS[_real_np.float64])
+            pos_val = float(finfo.max) if posinf is None else posinf
+            neg_val = float(finfo.min) if neginf is None else neginf
+            if out.dtype.kind == "f":
+                _replace_nonfinite(out, nan, pos_val, neg_val)
+            else:
+                _replace_nonfinite(out.real, nan, pos_val, neg_val)
+                _replace_nonfinite(out.imag, nan, pos_val, neg_val)
+        if raw.size > 0:
+            active_counter.add(int(raw.size))
+        if not copy and out is raw:
+            return proxy
+        return MeteredArrayProxy(out, active_counter)
+
+    def _isclose(
+        a: Any,
+        b: Any,
+        rtol: float = 1e-05,
+        atol: float = 1e-08,
+        equal_nan: bool = False,
+    ) -> MeteredArrayProxy:
+        # Pure ufunc implementation avoids NumPy 2.x lazy numpy._core imports after purge.
+        x = _unwrap_proxy_data(_ensure_proxy(a, active_counter))
+        y = _unwrap_proxy_data(_ensure_proxy(b, active_counter))
+        both_fin = _real_np.logical_and(_real_np.isfinite(x), _real_np.isfinite(y))
+        close = _real_np.less_equal(
+            _real_np.abs(_real_np.subtract(x, y)),
+            _real_np.add(atol, _real_np.multiply(rtol, _real_np.abs(y))),
+        )
+        nonfin_eq = _real_np.equal(x, y)
+        if equal_nan:
+            nonfin_eq = _real_np.logical_or(
+                nonfin_eq, _real_np.logical_and(_real_np.isnan(x), _real_np.isnan(y))
+            )
+        res = _real_np.logical_or(
+            _real_np.logical_and(both_fin, close),
+            _real_np.logical_and(_real_np.logical_not(both_fin), nonfin_eq),
+        )
+        if res.size > 0:
+            active_counter.add(int(res.size))
+        return MeteredArrayProxy(res, active_counter)
+
+    def _allclose(
+        a: Any,
+        b: Any,
+        rtol: float = 1e-05,
+        atol: float = 1e-08,
+        equal_nan: bool = False,
+    ) -> bool:
+        res = _isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan)
+        return bool(_real_np.all(_unwrap_proxy_data(res)))
+
+    def _einsum_path(*operands: Any, optimize: Any = "greedy", **kwargs: Any) -> Any:
+        raw_ops = [
+            op if isinstance(op, str) else _unwrap_proxy_data(_ensure_proxy(op, active_counter))
+            for op in operands
+        ]
+        return _real_np.einsum_path(*raw_ops, optimize=optimize, **kwargs)
+
     # Populate array creation with sealed callables
     facade.array = _SealedCallable(_array, "array")  # type: ignore[attr-defined]
     facade.asarray = _SealedCallable(_asarray, "asarray")  # type: ignore[attr-defined]
@@ -660,6 +901,7 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
     facade.arange = _SealedCallable(_arange, "arange")  # type: ignore[attr-defined]
     facade.linspace = _SealedCallable(_linspace, "linspace")  # type: ignore[attr-defined]
     facade.eye = _SealedCallable(_eye, "eye")  # type: ignore[attr-defined]
+    facade.frombuffer = _SealedCallable(_frombuffer, "frombuffer")  # type: ignore[attr-defined]
     for like_name in ("zeros_like", "ones_like", "empty_like", "full_like"):
         setattr(facade, like_name, _wrap_first_arg(getattr(_real_np, like_name)))
 
@@ -671,19 +913,29 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
         "divide",
         "true_divide",
         "floor_divide",
+        "remainder",
         "power",
         "maximum",
         "minimum",
+        "equal",
+        "not_equal",
+        "less",
+        "greater",
+        "less_equal",
+        "greater_equal",
+        "logical_and",
+        "logical_or",
+        "arctan2",
         "matmul",
         "dot",
         "outer",
         "inner",
         "vdot",
         "tensordot",
-        "allclose",
-        "isclose",
     ):
         setattr(facade, bin_name, _wrap_binary_arg(getattr(_real_np, bin_name)))
+    facade.isclose = _SealedCallable(_isclose, "isclose")  # type: ignore[attr-defined]
+    facade.allclose = _SealedCallable(_allclose, "allclose")  # type: ignore[attr-defined]
 
     # Unary / single-primary-array ufuncs & functions
     for unary_name in (
@@ -692,11 +944,19 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
         "log2",
         "log10",
         "tanh",
+        "sinh",
+        "cosh",
         "sin",
         "cos",
         "sqrt",
         "abs",
         "absolute",
+        "negative",
+        "positive",
+        "logical_not",
+        "isnan",
+        "isfinite",
+        "isinf",
         "clip",
         "sign",
         "floor",
@@ -705,6 +965,7 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
         "square",
         "sum",
         "mean",
+        "median",
         "std",
         "var",
         "argmax",
@@ -733,6 +994,9 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
 
     facade.where = _SealedCallable(_where, "where")  # type: ignore[attr-defined]
     facade.einsum = _SealedCallable(_einsum, "einsum")  # type: ignore[attr-defined]
+    facade.einsum_path = _SealedCallable(_einsum_path, "einsum_path")  # type: ignore[attr-defined]
+    facade.argpartition = _SealedCallable(_argpartition, "argpartition")  # type: ignore[attr-defined]
+    facade.nan_to_num = _SealedCallable(_nan_to_num, "nan_to_num")  # type: ignore[attr-defined]
 
     # Safe FFT submodule
     fft_mod = ModuleType("numpy.fft")
@@ -800,6 +1064,26 @@ def build_sanitized_numpy_facade(counter: FlopCounter | None = None) -> ModuleTy
     return facade
 
 
+def build_sanitized_struct_facade() -> ModuleType:
+    """Build a read-only struct facade exposing unpack/unpack_from/iter_unpack/calcsize/error only."""
+    facade = ModuleType("struct")
+    facade.unpack = _SealedCallable(struct.unpack, "unpack")  # type: ignore[attr-defined]
+    facade.unpack_from = _SealedCallable(struct.unpack_from, "unpack_from")  # type: ignore[attr-defined]
+    facade.iter_unpack = _SealedCallable(struct.iter_unpack, "iter_unpack")  # type: ignore[attr-defined]
+    facade.calcsize = _SealedCallable(struct.calcsize, "calcsize")  # type: ignore[attr-defined]
+    facade.error = struct.error  # type: ignore[attr-defined]
+    for forbidden in ("pack", "pack_into", "Struct"):
+        assert not hasattr(facade, forbidden)
+    return facade
+
+
+def install_sanitized_struct_facade() -> ModuleType:
+    """Replace real struct in sys.modules with the read-only facade (worker-only)."""
+    facade = build_sanitized_struct_facade()
+    sys.modules["struct"] = facade
+    return facade
+
+
 def install_sanitized_numpy_facade(counter: FlopCounter) -> ModuleType:
     """Purge real numpy.* from sys.modules and install the sanitized facade (worker-only)."""
     # Warm up lazy internal NumPy C/Python helpers before purging numpy.* from sys.modules.
@@ -810,6 +1094,11 @@ def install_sanitized_numpy_facade(counter: FlopCounter) -> ModuleType:
     _ = _real_np.clip(_real_np.ones(2, dtype=_real_np.float64), -1.0, 1.0)
     _ = _real_np_fft.fft(_real_np.ones(4, dtype=_real_np.float64))
     _ = _real_np.einsum("ij,jk->ik", _real_np.ones((2, 2)), _real_np.ones((2, 2)))
+    _ = _real_np.einsum_path("ij,jk->ik", _real_np.ones((2, 2)), _real_np.ones((2, 2)))
+    _ = _real_np.argpartition(_real_np.array([3.0, 1.0, 2.0]), 1)
+    _ = _real_np.median(_real_np.array([3.0, 1.0, 2.0]))
+    _ = _real_np.nan_to_num(_real_np.array([_real_np.nan, _real_np.inf, -_real_np.inf, 1.0]))
+    _ = _real_np.frombuffer(b"\x00\x00\x80?", dtype=_real_np.float32)
 
     facade = build_sanitized_numpy_facade(counter)
     # Implement clip via maximum/minimum ufuncs so NumPy 2.x never re-imports numpy._core.
@@ -889,11 +1178,15 @@ def _build_safe_builtins(
     s0_sources: dict[str, tuple[str, str]],
     s0_loaded: dict[str, ModuleType],
     numpy_facade: ModuleType,
+    struct_facade: ModuleType | None = None,
 ) -> dict[str, Any]:
     raw_builtins = vars(_builtins_mod)
     forbidden = BLOCKED_BUILTINS | {"exit", "quit", "help", "license", "credits", "copyright"}
     safe: dict[str, Any] = {k: v for k, v in raw_builtins.items() if k not in forbidden}
 
+    active_struct_facade = (
+        struct_facade if struct_facade is not None else build_sanitized_struct_facade()
+    )
     s0_names = frozenset(s0_sources.keys())
 
     def _sandbox_import(
@@ -909,6 +1202,11 @@ def _build_safe_builtins(
         if name not in allowed_modules and name not in s0_names:
             raise ImportError(f"Blocked import by sandbox: {name!r}")
 
+        if name == "struct":
+            for sym in fromlist or ():
+                if sym not in SANCTIONED_STRUCT_EXPORTS:
+                    raise ImportError(f"Blocked struct attribute import: struct.{sym}")
+            return active_struct_facade
         if name == "numpy":
             for sym in fromlist or ():
                 if sym not in SANCTIONED_NUMPY_EXPORTS:
@@ -1163,8 +1461,9 @@ def _worker_main() -> int:
     py_ops_meter = PyOpsMeter(prefix="<S0:")
     peak_state_meter = PeakStateMeter()
 
-    # R4: install sanitized numpy facade & purge numpy.* BEFORE installing sys.meta_path!
+    # R4: install sanitized numpy & read-only struct facades BEFORE installing sys.meta_path!
     numpy_facade = install_sanitized_numpy_facade(flop_counter)
+    struct_facade = install_sanitized_struct_facade()
 
     # Purge testbed.* from sys.modules so agents cannot reach testbed.worlds (AR-7).
     for mod_name in [k for k in sys.modules if k == "testbed" or k.startswith("testbed.")]:
@@ -1177,6 +1476,7 @@ def _worker_main() -> int:
         s0_sources=s0_sources,
         s0_loaded=s0_loaded,
         numpy_facade=numpy_facade,
+        struct_facade=struct_facade,
     )
 
     # Lock down sys.meta_path AFTER facade & stdlib pre-imports.

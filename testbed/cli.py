@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from testbed.reference_agents import (
 from testbed.rng import SeedStream
 from testbed.sandbox import ASTImportGuard, SandboxedAgentRunner, SandboxViolationError
 from testbed.types import (
+    AgentManifest,
     ChannelSpec,
     ProvenanceTag,
     RunRecord,
@@ -51,7 +53,7 @@ from testbed.types import (
     TierName,
     WorldClass,
 )
-from testbed.worlds.base import WorldBase
+from testbed.worlds.base import WorldBase, schedule_recurrent_shifts
 from testbed.worlds.class_c import ContinuousControlFamily, ContinuousControlWorld
 from testbed.worlds.class_d import DiscreteAutomataFamily
 from testbed.worlds.class_r import RelationalRewriteFamily
@@ -59,6 +61,54 @@ from testbed.worlds.class_r import RelationalRewriteFamily
 _VALID_CLASSES: frozenset[str] = frozenset({"D", "C", "R"})
 _VALID_TIERS: frozenset[str] = frozenset({"low", "medium", "high"})
 _VALID_FAULTS: frozenset[str] = frozenset({"sensor_noise", "actuator_perm", "action_latency"})
+_VALID_SPLITS: frozenset[str] = frozenset({"calibration", "held_out", "smoke", "unspecified"})
+_VALID_SCHEDULE_MODES: frozenset[str] = frozenset({"random", "recurrent"})
+
+
+def _load_agent_bundle(agent_dir: Path) -> ReferenceAgentBundle:
+    """Load an external agent directory (manifest.json + s0.tar or packed *.py/*.bin)."""
+    root = Path(agent_dir)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Agent directory does not exist: {root}")
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing manifest.json in agent directory: {root}")
+
+    manifest = AgentManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+    s0_tar_path = root / "s0.tar"
+    if s0_tar_path.is_file():
+        archive_bytes = s0_tar_path.read_bytes()
+        archive = S0Archive(
+            archive_bytes=archive_bytes,
+            sha256=hashlib.sha256(archive_bytes).hexdigest(),
+            prior_bits=compressed_bit_length(archive_bytes),
+        )
+    else:
+        files: dict[str, bytes] = {}
+        candidates: list[tuple[str, Path]] = []
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root)
+            if "__pycache__" in rel.parts:
+                continue
+            if path.name == "train.py":
+                continue
+            if path.suffix not in (".py", ".bin"):
+                continue
+            candidates.append((rel.as_posix(), path))
+        if not candidates:
+            raise ValueError(f"No packable *.py/*.bin files found in agent directory: {root}")
+        for rel_posix, path in sorted(candidates, key=lambda item: item[0]):
+            files[rel_posix] = path.read_bytes()
+        archive = S0Archive.pack(files)
+
+    return ReferenceAgentBundle(
+        agent_id=manifest.agent_id,
+        archive=archive,
+        manifest=manifest,
+        entry_module="agent",
+    )
 
 
 @dataclass(frozen=True)
@@ -133,6 +183,8 @@ def _make_world_generator(
     lam: float,
     window: int,
     disembodied: bool = False,
+    shift_ticks_override: tuple[int, ...] | None = None,
+    revert_after_shifts: int | None = None,
 ) -> Any:
     if world_class == "D":
         def _gen_d(tier: TierName, seed: int) -> WorldBase:
@@ -142,6 +194,8 @@ def _make_world_generator(
                 horizon=horizon,
                 lam=lam,
                 window=window,
+                shift_ticks_override=shift_ticks_override,
+                revert_after_shifts=revert_after_shifts,
             )
 
         return _gen_d
@@ -156,6 +210,8 @@ def _make_world_generator(
                 horizon=horizon,
                 lam=lam,
                 window=window,
+                shift_ticks_override=shift_ticks_override,
+                revert_after_shifts=revert_after_shifts,
             )
 
         return _gen_c
@@ -171,6 +227,8 @@ def _make_world_generator(
                 lam=lam,
                 disembodied=disembodied,
                 window=window,
+                shift_ticks_override=shift_ticks_override,
+                revert_after_shifts=revert_after_shifts,
             )
 
         return _gen_r
@@ -343,13 +401,14 @@ def _run_sandboxed_episode(
     ) as runner:
         init_res = runner.init()
         if not init_res.ok:
-            disqualified = True
-            reason_tag = init_res.termination_reason or "init_failed"
-            audit_failure_reason = (
-                f"init_failed:{reason_tag}:{init_res.error}"
-                if init_res.error
-                else f"init_failed:{reason_tag}"
-            )
+            if init_res.disqualified:
+                disqualified = True
+                reason_tag = init_res.termination_reason or "init_failed"
+                audit_failure_reason = (
+                    f"init_failed:{reason_tag}:{init_res.error}"
+                    if init_res.error
+                    else f"init_failed:{reason_tag}"
+                )
             exp.pad_watchdog_failure(world.horizon)
         else:
             total_array_flops = init_res.total_array_flops
@@ -567,6 +626,7 @@ def _run_ar4_negative_ast_probes(ast_guard: ASTImportGuard) -> tuple[bool, int, 
 def _check_ar7_world_isolation(
     repo_root: Path,
     bundles: Sequence[ReferenceAgentBundle],
+    extra_agents_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Static AST check verifying zero agents/ -> testbed.worlds or S0 -> testbed.worlds imports."""
     violations: list[str] = []
@@ -595,10 +655,19 @@ def _check_ar7_world_isolation(
 
     agents_dir = repo_root / "agents"
     agents_files_checked = 0
+    dirs_to_scan: list[Path] = []
     if agents_dir.is_dir():
-        for py_file in sorted(agents_dir.rglob("*.py")):
+        dirs_to_scan.append(agents_dir)
+    if extra_agents_dir is not None and extra_agents_dir.is_dir():
+        if extra_agents_dir.resolve() != agents_dir.resolve():
+            dirs_to_scan.append(extra_agents_dir)
+    for scan_dir in dirs_to_scan:
+        for py_file in sorted(scan_dir.rglob("*.py")):
             agents_files_checked += 1
-            rel = py_file.relative_to(repo_root).as_posix()
+            try:
+                rel = py_file.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel = py_file.as_posix()
             _scan_source(py_file.read_text(encoding="utf-8"), rel)
 
     return {
@@ -643,6 +712,7 @@ def run_suite(
     out_dir: str | Path,
     *,
     extra_bundles: Sequence[ReferenceAgentBundle] | None = None,
+    agents_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute the full deterministic Subsystem 2 evaluation suite and write ledger/pareto/telemetry."""
     cfg_path = Path(config_path)
@@ -652,6 +722,21 @@ def run_suite(
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 
     root_seed = int(cfg.get("seed", 20261206))
+    split = str(cfg.get("split", "unspecified"))
+    if split not in _VALID_SPLITS:
+        raise ValueError(f"Unsupported split {split!r}; expected one of {sorted(_VALID_SPLITS)}")
+    disjoint_raw = cfg.get("disjoint_from_seeds", [])
+    if not isinstance(disjoint_raw, list):
+        raise ValueError("disjoint_from_seeds must be a list of integers")
+    disjoint_seeds: list[int] = []
+    for item in disjoint_raw:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError(f"disjoint_from_seeds entries must be int, got {item!r}")
+        disjoint_seeds.append(item)
+    if root_seed in disjoint_seeds:
+        raise ValueError(
+            f"Config seed {root_seed} overlaps forbidden disjoint_from_seeds {sorted(set(disjoint_seeds))}"
+        )
     root_stream = SeedStream(root_seed)
 
     classes_raw = cfg.get("classes", ["D", "C", "R"])
@@ -676,9 +761,47 @@ def run_suite(
     max_gate_attempts = int(cfg.get("max_gate_attempts", 500))
     include_class_r_disembodied = bool(cfg.get("include_class_r_disembodied", True))
 
+    world_schedule_cfg = cfg.get("world_schedule")
+    schedule_mode = "random"
+    revert_after_shifts: int | None = None
+    recurrent_shifts: tuple[int, ...] | None = None
+    effective_lam = lam
+    if world_schedule_cfg is not None:
+        if not isinstance(world_schedule_cfg, dict):
+            raise ValueError("world_schedule must be a JSON object")
+        schedule_mode = str(world_schedule_cfg.get("mode", "random"))
+        if schedule_mode not in _VALID_SCHEDULE_MODES:
+            raise ValueError(
+                f"Unsupported world_schedule.mode {schedule_mode!r}; expected one of {sorted(_VALID_SCHEDULE_MODES)}"
+            )
+        if schedule_mode == "recurrent":
+            raw_rev = world_schedule_cfg.get("revert_after_shifts", 1)
+            if isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 1:
+                raise ValueError(
+                    f"world_schedule.revert_after_shifts must be an int >= 1, got {raw_rev!r}"
+                )
+            revert_after_shifts = int(raw_rev)
+            recurrent_shifts = schedule_recurrent_shifts(
+                horizon=horizon,
+                window=window,
+                revert_after_shifts=revert_after_shifts,
+            )
+            if effective_lam <= 0.0:
+                effective_lam = float(len(recurrent_shifts)) / float(horizon)
+
+    effective_agents_dir: Path | None = None
+    if agents_dir is not None:
+        effective_agents_dir = Path(agents_dir)
+    elif cfg.get("agents_dir") is not None:
+        raw_agents_dir = Path(str(cfg["agents_dir"]))
+        effective_agents_dir = (
+            raw_agents_dir if raw_agents_dir.is_absolute() else (cfg_path.parent / raw_agents_dir)
+        )
+
     modes = _parse_modes(cfg.get("modes"), default_classes=classes, default_tiers=tiers)
     agent_ids = [str(a) for a in cfg.get("agents", ["ref_random", "ref_markov_1step"])]
-    if not agent_ids and not extra_bundles:
+    external_agent_ids = [str(a) for a in cfg.get("external_agents", [])]
+    if not agent_ids and not external_agent_ids and not extra_bundles:
         raise ValueError("Config must specify at least one agent")
 
     budgets_cfg = cfg.get("budgets", {})
@@ -709,18 +832,46 @@ def run_suite(
         if ft_str not in _VALID_FAULTS:
             raise ValueError(f"Unsupported fault_type {ft_str!r} for class {wc_str!r}")
         probe_fault_by_class[wc_str] = ft_str  # type: ignore[index,assignment]
+    probe_all_slots = bool(probes_cfg.get("all_slots", False))
+    probe_fault_types_raw = probes_cfg.get("fault_types")
+    probe_fault_types: tuple[FaultType, ...] | None = None
+    if probe_fault_types_raw is not None:
+        if not isinstance(probe_fault_types_raw, list) or not probe_fault_types_raw:
+            raise ValueError("probes.fault_types must be a non-empty list when provided")
+        ft_list: list[FaultType] = []
+        for ft_item in probe_fault_types_raw:
+            ft_str = str(ft_item)
+            if ft_str not in _VALID_FAULTS:
+                raise ValueError(f"Unsupported fault_type {ft_str!r} in probes.fault_types")
+            ft_list.append(ft_str)  # type: ignore[arg-type]
+        probe_fault_types = tuple(ft_list)
     probe_t_fault = int(probes_cfg.get("t_fault", 80))
     probe_calibration_ticks = int(probes_cfg.get("calibration_ticks", 10))
     probe_n_rand_trials = int(probes_cfg.get("n_rand_trials", 4))
     probe_throttle_factor = float(probes_cfg.get("throttle_factor", 0.25))
     probe_tiers = frozenset(str(t) for t in probes_cfg.get("tiers", ["low"]))
     probe_classes = frozenset(str(c) for c in probes_cfg.get("classes", list(classes)))
-    probe_agents = frozenset(str(a) for a in probes_cfg.get("agents", agent_ids))
+    default_probe_agents = list(agent_ids) + list(external_agent_ids)
+    probe_agents = frozenset(str(a) for a in probes_cfg.get("agents", default_probe_agents))
 
-    # 1. Build and verify all configured reference agent bundles (AR-4, AR-5)
+    # 1. Build and verify all configured reference and external agent bundles (AR-4, AR-5)
     verifier = PriorVerifier()
     ast_guard = ASTImportGuard()
-    candidate_bundles: list[ReferenceAgentBundle] = [get_reference_agent(aid) for aid in agent_ids]
+    candidate_bundles: list[ReferenceAgentBundle] = []
+    for aid in agent_ids:
+        try:
+            candidate_bundles.append(get_reference_agent(aid))
+        except ValueError:
+            if effective_agents_dir is not None and (effective_agents_dir / aid).is_dir():
+                candidate_bundles.append(_load_agent_bundle(effective_agents_dir / aid))
+            else:
+                raise
+    for ext_aid in external_agent_ids:
+        if effective_agents_dir is None:
+            raise ValueError(
+                f"external_agents includes {ext_aid!r} but no agents_dir/--agents-dir was provided"
+            )
+        candidate_bundles.append(_load_agent_bundle(effective_agents_dir / ext_aid))
     if extra_bundles:
         candidate_bundles.extend(extra_bundles)
 
@@ -771,9 +922,11 @@ def run_suite(
             gen_fn = _make_world_generator(
                 wc,
                 horizon=horizon,
-                lam=lam,
+                lam=effective_lam,
                 window=window,
                 disembodied=False,
+                shift_ticks_override=recurrent_shifts,
+                revert_after_shifts=revert_after_shifts,
             )
             for tier in mode.tiers:
                 for slot_idx in range(seeds_per_slot):
@@ -809,9 +962,11 @@ def run_suite(
                 gen_r_dis = _make_world_generator(
                     "R",
                     horizon=horizon,
-                    lam=lam,
+                    lam=effective_lam,
                     window=window,
                     disembodied=True,
+                    shift_ticks_override=recurrent_shifts,
+                    revert_after_shifts=revert_after_shifts,
                 )
                 dis_stream = root_stream.child(
                     "world", mode.name, "R", dis_tier, "disembodied_k1", 0
@@ -841,6 +996,7 @@ def run_suite(
 
     # 3. Execute sandboxed reference agents on every accepted world slot (+ probes on configured slots)
     raw_outcomes: list[_RawEpisodeOutcome] = []
+    probe_records: list[dict[str, Any]] = []
     base_budget = StepBudget(
         max_array_flops=max_array_flops,
         max_py_ops=max_py_ops,
@@ -855,10 +1011,12 @@ def run_suite(
             and not slot.disembodied
             and slot.world_class in probe_classes
             and slot.tier in probe_tiers
-            and slot.slot_idx == 0
+            and (probe_all_slots or slot.slot_idx == 0)
         )
-        slot_fault_type: FaultType = probe_fault_by_class.get(
-            slot.world_class, probe_fault_type
+        slot_fault_types: tuple[FaultType, ...] = (
+            probe_fault_types
+            if probe_fault_types is not None
+            else (probe_fault_by_class.get(slot.world_class, probe_fault_type),)
         )
         for bundle in bundles:
             outcome = _run_sandboxed_episode(
@@ -880,29 +1038,54 @@ def run_suite(
                 and not outcome.disqualified
                 and bundle.agent_id in probe_agents
             ):
-                m_attr, m_cal, s_ratio, within_tol, m_throttle = _run_sandboxed_probes(
-                    bundle,
-                    slot,
-                    probe_stream=root_stream.child("probe", slot.slot_id, bundle.agent_id),
-                    window=window,
-                    fault_type=slot_fault_type,
-                    t_fault=probe_t_fault,
-                    calibration_ticks=probe_calibration_ticks,
-                    n_rand_trials=probe_n_rand_trials,
-                    throttle_factor=probe_throttle_factor,
-                    base_budget=base_budget,
-                    step_timeout_s=step_timeout_s,
-                    memory_budget_bytes=memory_budget_bytes,
-                    init_max_array_flops=init_max_array_flops,
-                    init_max_py_ops=init_max_py_ops,
-                    init_max_state_bits=init_max_state_bits,
-                )
-                outcome.m_attr = m_attr
-                outcome.m_cal = m_cal
-                outcome.surprise_ratio = s_ratio
-                outcome.surprise_within_tolerance = within_tol
-                outcome.m_throttle = m_throttle
-                outcome.probe_fault_type = slot_fault_type
+                for ft_idx, ft in enumerate(slot_fault_types):
+                    p_stream = (
+                        root_stream.child("probe", slot.slot_id, bundle.agent_id)
+                        if len(slot_fault_types) == 1
+                        else root_stream.child("probe", slot.slot_id, bundle.agent_id, ft)
+                    )
+                    m_attr, m_cal, s_ratio, within_tol, m_throttle = _run_sandboxed_probes(
+                        bundle,
+                        slot,
+                        probe_stream=p_stream,
+                        window=window,
+                        fault_type=ft,
+                        t_fault=probe_t_fault,
+                        calibration_ticks=probe_calibration_ticks,
+                        n_rand_trials=probe_n_rand_trials,
+                        throttle_factor=probe_throttle_factor,
+                        base_budget=base_budget,
+                        step_timeout_s=step_timeout_s,
+                        memory_budget_bytes=memory_budget_bytes,
+                        init_max_array_flops=init_max_array_flops,
+                        init_max_py_ops=init_max_py_ops,
+                        init_max_state_bits=init_max_state_bits,
+                    )
+                    if ft_idx == 0:
+                        outcome.m_attr = m_attr
+                        outcome.m_cal = m_cal
+                        outcome.surprise_ratio = s_ratio
+                        outcome.surprise_within_tolerance = within_tol
+                        outcome.m_throttle = m_throttle
+                        outcome.probe_fault_type = ft
+                    if probe_fault_types is not None:
+                        probe_records.append(
+                            {
+                                "agent_id": bundle.agent_id,
+                                "world_class": slot.world_class,
+                                "tier": slot.tier,
+                                "slot_idx": int(slot.slot_idx),
+                                "seed": int(slot.world.seed),
+                                "split": split,
+                                "fault_type": ft,
+                                "t_fault": int(probe_t_fault),
+                                "m_attr": float(m_attr),
+                                "m_cal": (None if m_cal is None else float(m_cal)),
+                                "m_throttle": float(m_throttle),
+                                "surprise_ratio": float(s_ratio),
+                                "surprise_within_tolerance": bool(within_tol),
+                            }
+                        )
 
             raw_outcomes.append(outcome)
 
@@ -1015,6 +1198,10 @@ def run_suite(
             recovered=outcome.recovered,
             t_rec_censored=bool(outcome.t_rec_censored),
             e_post_shift_censored=bool(outcome.e_post_shift_censored),
+            disembodied=bool(slot.disembodied),
+            provenance=outcome.prior.provenance,
+            split=split,
+            probe_fault_type=outcome.probe_fault_type,
         )
         trec = TelemetryRecord(
             agent_id=outcome.agent_id,
@@ -1144,24 +1331,32 @@ def run_suite(
         "metered_agents": sorted(all_agent_ids),
     }
 
-    # AR-5: PriorVerifier SHA-256 verification and provenance
+    # AR-5: PriorVerifier SHA-256 verification and unverified_external segregation
+    primary_5d = ledger.pareto_frontier(masked_viability=True)
+    unverified_external_agents = sorted(
+        aid for aid, p in verified_priors.items() if p.provenance == "unverified_external"
+    )
+    unverified_in_primary_pareto = sorted(
+        {pt.agent_id for pt in primary_5d} & set(unverified_external_agents)
+    )
     ar5_check: dict[str, Any] = {
         "passed": bool(
             len(verified_priors) == len(all_agent_ids)
             and len(audit_failed_bundles) == 0
-            and all(
-                p.prior_bits > 0 and p.eligible_for_primary_pareto
-                for p in verified_priors.values()
-            )
+            and all(p.prior_bits > 0 for p in verified_priors.values())
+            and len(unverified_in_primary_pareto) == 0
         ),
         "verified_agents": {
             aid: {
                 "prior_bits": int(p.prior_bits),
                 "provenance": p.provenance,
                 "s0_sha256": p.s0_sha256,
+                "eligible_for_primary_pareto": bool(p.eligible_for_primary_pareto),
             }
             for aid, p in sorted(verified_priors.items())
         },
+        "segregated_unverified_external": unverified_external_agents,
+        "unverified_in_primary_pareto": unverified_in_primary_pareto,
     }
 
     # AR-6: Dual E_raw / E_zstd + E_post_shift verification across ALL classes via diagnostic oracle
@@ -1284,7 +1479,9 @@ def run_suite(
 
     # AR-7: Module boundary isolation (agents/ and S0 archives vs testbed.worlds)
     repo_root = Path(__file__).resolve().parent.parent
-    ar7_check = _check_ar7_world_isolation(repo_root, candidate_bundles)
+    ar7_check = _check_ar7_world_isolation(
+        repo_root, candidate_bundles, extra_agents_dir=effective_agents_dir
+    )
 
     # AR-8: SolvabilityGate acceptance + paired SelfModelProbe + ComputeStressProbe + 5D Pareto
     gate_acceptance_rates: dict[str, Any] = {}
@@ -1310,6 +1507,15 @@ def run_suite(
         }
 
     probed_outcomes = [o for o in raw_outcomes if o.m_attr is not None]
+    probe_records.sort(
+        key=lambda pr: (
+            pr["world_class"],
+            pr["tier"],
+            pr["seed"],
+            pr["agent_id"],
+            pr["fault_type"],
+        )
+    )
     probes_ok = (not run_probes) or (
         len(probed_outcomes) > 0
         and all(
@@ -1322,23 +1528,33 @@ def run_suite(
             and o.surprise_within_tolerance is True
             for o in probed_outcomes
         )
+        and all(
+            0.0 <= pr["m_attr"] <= 1.0
+            and 0.0 <= pr["m_throttle"] <= 1.0
+            and math.isfinite(pr["surprise_ratio"])
+            and pr["surprise_within_tolerance"] is True
+            for pr in probe_records
+        )
     )
-    primary_5d = ledger.pareto_frontier(masked_viability=True)
     pareto_5d_ok = len(primary_5d) >= 1 and all(
         hasattr(pt, "array_flops") and hasattr(pt, "py_ops") for pt in primary_5d
     )
     gates_all_accepted = all(s.gate_report.accepted for s in world_slots) and len(world_slots) > 0
+    probed_fault_types_all = sorted(
+        {o.probe_fault_type for o in probed_outcomes if o.probe_fault_type is not None}
+        | {str(pr["fault_type"]) for pr in probe_records}
+    )
     ar8_check: dict[str, Any] = {
         "passed": bool(gates_all_accepted and probes_ok and pareto_5d_ok),
         "all_slots_gate_accepted": bool(gates_all_accepted),
         "probed_classes": sorted({o.slot.world_class for o in probed_outcomes}),
         "probed_episodes": int(len(probed_outcomes)),
-        "probed_fault_types": sorted(
-            {o.probe_fault_type for o in probed_outcomes if o.probe_fault_type is not None}
-        ),
+        "probed_fault_types": probed_fault_types_all,
         "probes_within_surprise_tolerance": bool(probes_ok),
         "pareto_keeps_flops_and_py_ops_separate": bool(pareto_5d_ok),
     }
+    if probe_fault_types is not None:
+        ar8_check["probed_fault_runs"] = int(len(probe_records))
 
     audit_checks: dict[str, dict[str, Any]] = {
         "AR-1": ar1_check,
@@ -1358,14 +1574,20 @@ def run_suite(
     extra_pareto_fields: dict[str, Any] = {
         "audit_checks": audit_checks,
         "gate_acceptance_rates": gate_acceptance_rates,
+        "split": split,
         "synchronous_tick_metadata": {
             "class_c_min_lag_ticks": int(class_c_min_lag),
             "discrete_ticks": True,
             "primary_masked_viability": primary_masked_viability,
         },
     }
+    if world_schedule_cfg is not None:
+        ws_summary: dict[str, Any] = {"mode": schedule_mode}
+        if revert_after_shifts is not None:
+            ws_summary["revert_after_shifts"] = int(revert_after_shifts)
+        extra_pareto_fields["world_schedule"] = ws_summary
 
-    # 7. Write ledger.jsonl, telemetry.jsonl, and deterministic pareto.json via single writer
+    # 7. Write ledger.jsonl, telemetry.jsonl, deterministic pareto.json (and optional probes.jsonl)
     output_paths = ledger.write_outputs(
         out_path,
         extra_pareto_fields=extra_pareto_fields,
@@ -1376,7 +1598,7 @@ def run_suite(
         bootstrap_seed=root_seed,
     )
 
-    return {
+    result_summary: dict[str, Any] = {
         "out_dir": str(out_path),
         "ledger_path": str(output_paths["ledger"]),
         "pareto_path": str(output_paths["pareto"]),
@@ -1386,6 +1608,20 @@ def run_suite(
         "all_audit_gates_passed": all(v["passed"] for v in audit_checks.values()),
         "pareto": pareto_payload,
     }
+    if probe_fault_types is not None:
+        probes_path = out_path / "probes.jsonl"
+        probe_lines = [
+            json.dumps(pr, sort_keys=True, allow_nan=False, separators=(",", ":"))
+            for pr in probe_records
+        ]
+        probes_path.write_text(
+            ("\n".join(probe_lines) + ("\n" if probe_lines else "")),
+            encoding="utf-8",
+            newline="\n",
+        )
+        result_summary["probes_path"] = str(probes_path)
+        result_summary["probe_record_count"] = len(probe_records)
+    return result_summary
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1406,8 +1642,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
         help="Output directory for ledger.jsonl, pareto.json, and telemetry.jsonl.",
     )
+    parser.add_argument(
+        "--agents-dir",
+        type=Path,
+        default=None,
+        help="Optional root directory containing external <agent_id>/ bundles.",
+    )
     args = parser.parse_args(argv)
-    summary = run_suite(args.config, args.out)
+    summary = run_suite(args.config, args.out, agents_dir=args.agents_dir)
     cli_report = {
         "all_audit_gates_passed": summary["all_audit_gates_passed"],
         "audit_status": {

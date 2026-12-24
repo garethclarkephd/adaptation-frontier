@@ -226,8 +226,9 @@ def test_e2e_config_to_pareto_ledger_and_audit_gates(tmp_path: Path) -> None:
     assert set(pareto_data["primary_5d_by_class"].keys()) == {"D", "C", "R"}
     assert set(pareto_data["secondary_5d_by_class"].keys()) == {"D", "C", "R"}
     per_class = pareto_data["per_class_summaries"]
-    assert set(per_class["masked_primary"].keys()) == {"D", "C", "R"}
+    assert set(per_class["masked_primary"].keys()) == {"D", "C", "R", "R_disembodied"}
     assert len(per_class["standard_diagnostic"]) >= 1
+    assert per_class["masked_primary"]["R_disembodied"]["record_count"] == 2
     for wc in ("D", "C", "R"):
         wc_summary = per_class["masked_primary"][wc]
         assert wc_summary["log2_lg_slope"] is not None
@@ -418,19 +419,23 @@ def test_disqualified_exclusion_channel_oracle_and_probes_hardening(tmp_path: Pa
         if line.strip()
     ]
     disq_records = [r for r in mini_records if r.disqualified]
-    assert {r.agent_id for r in disq_records} == {"init_budget_killer", "bad_ast_agent"}
+    assert {r.agent_id for r in disq_records} == {"bad_ast_agent"}
     assert all(r.audit_failure_reason for r in disq_records)
+
+    init_kill_records = [r for r in mini_records if r.agent_id == "init_budget_killer"]
+    assert len(init_kill_records) == 2
+    assert all(not r.disqualified for r in init_kill_records)
+    assert all(r.audit_failure_reason is None for r in init_kill_records)
+    assert all(r.g_via == 0.0 and r.d_b == -1.0 and not r.converged for r in init_kill_records)
 
     mini_pareto = json.loads((mini_out / "pareto.json").read_text(encoding="utf-8"))
     assert mini_pareto["disqualified_records"] == len(disq_records)
     for front_key in ("primary_5d", "secondary_5d", "diagnostic_5d"):
         front_ids = {p["agent_id"] for p in mini_pareto[front_key]}
-        assert "init_budget_killer" not in front_ids
         assert "bad_ast_agent" not in front_ids
     for class_map_key in ("primary_5d_by_class", "secondary_5d_by_class"):
         for pts in mini_pareto[class_map_key].values():
             ids = {p["agent_id"] for p in pts}
-            assert "init_budget_killer" not in ids
             assert "bad_ast_agent" not in ids
 
     # Also verify Finding #11: AR-1 fails when Class C is absent, and primary_masked_viability is dynamic
@@ -652,4 +657,141 @@ def test_e2e_ar3_reserved_ov_and_ar6_right_censored_e_post_shift(tmp_path: Path)
     assert sec_pts[0]["agent_id"] == "ref_random"
     assert sec_pts[0]["e_post_shift"] is not None
     assert sec_pts[0]["e_post_shift_censored"] is True
+
+
+def test_task3_disembodied_isolation_and_unverified_external_ar5_segregation(tmp_path: Path) -> None:
+    """Verify disembodied Class R isolation, RunRecord defaults, and AR-5 segregation."""
+    # 1. Backwards-compatible RunRecord.from_json with missing Task 3 optional keys
+    from testbed.types import SynchronousTickMetadata
+
+    base_rec = RunRecord(
+        agent_id="legacy_agent",
+        world_class="D",
+        tier="low",
+        seed=1,
+        lg_bits=100,
+        prior_bits=50,
+        train_bits=0,
+        train_flops=0,
+        e_raw=None,
+        e_zstd=None,
+        e_post_shift=None,
+        episode_bits=1000,
+        converged=False,
+        array_flops=10,
+        py_ops=20,
+        peak_state_bits=30,
+        g_via=0.5,
+        g_ood_ret=0.0,
+        t_rec=None,
+        d_b=0.1,
+        m_attr=None,
+        m_cal=None,
+        m_throttle=None,
+        u_ece=None,
+        surprise_ratio=None,
+        sync_meta=SynchronousTickMetadata(
+            discrete_ticks=True, world_lag_ticks=0, masked_viability=True
+        ),
+    )
+    raw_old = json.loads(base_rec.to_json())
+    for opt_key in ("disembodied", "provenance", "split", "probe_fault_type"):
+        raw_old.pop(opt_key, None)
+    loaded_old = RunRecord.from_json(json.dumps(raw_old))
+    assert loaded_old.disembodied is False
+    assert loaded_old.provenance == "verified_in_repo"
+    assert loaded_old.split == "unspecified"
+    assert loaded_old.probe_fault_type is None
+
+    # 2. Direct ParetoFrontier excludes disembodied Class R records
+    r_emb = RunRecord(**{**base_rec.__dict__, "agent_id": "emb", "world_class": "R", "g_via": 0.4, "disembodied": False})
+    r_dis = RunRecord(**{**base_rec.__dict__, "agent_id": "dis_only", "world_class": "R", "g_via": 0.99, "disembodied": True})
+    frontier_r = ParetoFrontier.from_records([r_emb, r_dis])
+    assert [p.agent_id for p in frontier_r] == ["emb"]
+    by_cls = ParetoFrontier.from_records_by_class([r_dis])
+    assert by_cls == {}
+
+    # 3. Valid SHA-256 unverified_external agent is segregated from primary Pareto while AR-5 passes
+    ext_archive = S0Archive.pack(
+        {
+            "agent.py": (
+                b"def init(s0, spec): return {'act_dim': int(spec.act_dim), 'alpha': spec.act_alphabet_size}\n"
+                b"def step(st, o, v, r):\n"
+                b"    return (0 if st['act_dim'] == 1 else [0] * st['act_dim']), st\n"
+            )
+        }
+    )
+    ext_bundle = ReferenceAgentBundle(
+        agent_id="ext_unverified_ok",
+        archive=ext_archive,
+        manifest=AgentManifest(
+            agent_id="ext_unverified_ok",
+            s0_sha256=ext_archive.sha256,
+            train_bits=100,
+            train_flops=200,
+            provenance="unverified_external",
+        ),
+    )
+    cfg = {
+        "seed": 20261209,
+        "classes": ["D"],
+        "tiers": ["low"],
+        "seeds_per_slot": 1,
+        "include_class_r_disembodied": False,
+        "modes": [
+            {
+                "name": "masked_primary",
+                "masked_viability": True,
+                "primary": True,
+                "classes": ["D"],
+                "tiers": ["low"],
+            },
+            {
+                "name": "standard_diagnostic",
+                "masked_viability": False,
+                "primary": False,
+                "classes": ["D"],
+                "tiers": ["low"],
+            },
+        ],
+        "horizon": 120,
+        "window": 25,
+        "lam": 0.0,
+        "max_gate_attempts": 150,
+        "agents": ["ref_static"],
+        "budgets": {
+            "max_array_flops": 500000,
+            "max_py_ops": 50000,
+            "max_state_bits": 4000000,
+            "init_max_array_flops": 500000,
+            "init_max_py_ops": 50000,
+            "init_max_state_bits": 16000000,
+            "step_timeout_s": 5.0,
+            "memory_budget_bytes": 67108864,
+        },
+        "run_probes": False,
+    }
+    cfg_path = tmp_path / "ext_ar5.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    out_dir = tmp_path / "ext_ar5_out"
+    summary = run_suite(cfg_path, out_dir, extra_bundles=[ext_bundle])
+    pareto = summary["pareto"]
+
+    ar5 = pareto["audit_checks"]["AR-5"]
+    assert ar5["passed"] is True, f"AR-5 should pass when unverified_external is segregated: {ar5}"
+    assert ar5["segregated_unverified_external"] == ["ext_unverified_ok"]
+    assert ar5["unverified_in_primary_pareto"] == []
+    assert "ext_unverified_ok" not in {p["agent_id"] for p in pareto["primary_5d"]}
+    assert "ext_unverified_ok" not in {p["agent_id"] for p in pareto["secondary_5d"]}
+    assert "ext_unverified_ok" not in {p["agent_id"] for p in pareto["diagnostic_5d"]}
+    assert "ref_static" in {p["agent_id"] for p in pareto["primary_5d"]}
+
+    records = [
+        RunRecord.from_json(line)
+        for line in (out_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    ext_recs = [r for r in records if r.agent_id == "ext_unverified_ok"]
+    assert len(ext_recs) == 2
+    assert all(r.provenance == "unverified_external" and not r.disqualified for r in ext_recs)
 

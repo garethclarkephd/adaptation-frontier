@@ -319,6 +319,10 @@ class RunRecord:
     recovered: bool | None = None
     t_rec_censored: bool = False
     e_post_shift_censored: bool = False
+    disembodied: bool = False
+    provenance: ProvenanceTag = "verified_in_repo"
+    split: str = "unspecified"
+    probe_fault_type: str | None = None
 
     def to_json(self) -> str:
         return _strict_dumps(asdict(self))

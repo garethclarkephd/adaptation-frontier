@@ -101,6 +101,7 @@ class _WorldSpec:
     rule_signature: tuple[str, ...]
     action_tables: tuple[tuple[int, ...], ...]
     shift_ticks: tuple[int, ...]
+    regime_schedule: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -313,7 +314,11 @@ def _advance_latent_and_obs(
     nxt_tick = snap.tick + 1
     nxt_regime = snap.active_regime
     if nxt_tick in spec.shift_ticks:
-        nxt_regime = (nxt_regime + 1) % spec.params.num_regimes
+        if spec.regime_schedule is not None:
+            s_pos = spec.shift_ticks.index(nxt_tick) + 1
+            nxt_regime = spec.regime_schedule[s_pos]
+        else:
+            nxt_regime = (nxt_regime + 1) % spec.params.num_regimes
 
     nxt_rule_idx = _select_rule_idx(
         nxt_tick, nxt_focus, nxt_query_rel, nxt_regime, spec.params.num_rules
@@ -632,6 +637,9 @@ class RelationalRewriteWorld(WorldBase):
         window: int = 50,
         _ext_shift_tick: int | None = None,
         _ext_shift_intensity: float = 0.0,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> None:
         if tier not in _TIER_PARAMS:
             raise ValueError(f"Invalid tier: {tier!r}")
@@ -680,12 +688,27 @@ class RelationalRewriteWorld(WorldBase):
             )
             for _ in range(params.num_regimes)
         )
-        shift_ticks = schedule_shifts(
-            shift_rng,
-            horizon=resolved_horizon,
-            lam=lam,
-            window=shift_window,
-        )
+        if shift_ticks_override is not None:
+            shift_ticks = tuple(int(t) for t in shift_ticks_override)
+        else:
+            shift_ticks = schedule_shifts(
+                shift_rng,
+                horizon=resolved_horizon,
+                lam=lam,
+                window=shift_window,
+            )
+        regime_schedule: tuple[int, ...] | None = None
+        if revert_after_shifts is not None:
+            if revert_after_shifts < 1 or len(shift_ticks) != revert_after_shifts + 1:
+                raise ValueError(
+                    f"Recurrent schedule expects {revert_after_shifts + 1} shift ticks, "
+                    f"got {len(shift_ticks)}"
+                )
+            inter = [
+                1 + (i % max(1, params.num_regimes - 1))
+                for i in range(revert_after_shifts)
+            ]
+            regime_schedule = tuple([0] + inter + [0])
 
         self.tier: TierName = tier
         self.seed: int = seed
@@ -739,6 +762,7 @@ class RelationalRewriteWorld(WorldBase):
             rule_signature=rule_signature,
             action_tables=action_tables,
             shift_ticks=shift_ticks,
+            regime_schedule=regime_schedule,
         )
         self._ext_shift_tick: int | None = _ext_shift_tick
         self._ext_shift_intensity: float = float(_ext_shift_intensity)
@@ -766,37 +790,40 @@ class RelationalRewriteWorld(WorldBase):
         return np.array([-1.35, 1.35], dtype=np.float64)
 
     def canonical_ast(self) -> CanonicalWorldAST:
+        ast_params: dict[str, Any] = {
+            "action_tables": [list(t) for t in self._spec.action_tables],
+            "act_alphabet_size": self._spec.act_alphabet_size,
+            "act_dim": self._spec.act_dim,
+            "chain_len": self._spec.params.chain_len,
+            "disembodied": self._spec.disembodied,
+            "horizon": self._spec.horizon,
+            "init_edges": [list(row) for row in self._spec.init_edges],
+            "init_focus": self._spec.init_focus,
+            "init_phase": self._spec.init_phase,
+            "init_query_rel": self._spec.init_query_rel,
+            "init_roles": list(self._spec.init_roles),
+            "init_types": list(self._spec.init_types),
+            "lam": self._spec.lam,
+            "num_nodes": self._spec.params.num_nodes,
+            "num_regimes": self._spec.params.num_regimes,
+            "num_rels": self._spec.params.num_rels,
+            "num_roles": self._spec.params.num_roles,
+            "num_rules": self._spec.params.num_rules,
+            "num_types": self._spec.params.num_types,
+            "obs_alphabet_size": self._spec.obs_alphabet_size,
+            "obs_dim": self._spec.obs_dim,
+            "phase_mod": self._spec.params.phase_mod,
+            "rule_signature": list(self._spec.rule_signature),
+            "rules": [list(chain) for chain in self._spec.rules],
+            "shift_ticks": list(self._spec.shift_ticks),
+            "viability_window": self._spec.viability_window,
+        }
+        if self._spec.regime_schedule is not None:
+            ast_params["regime_schedule"] = list(self._spec.regime_schedule)
         return CanonicalWorldAST(
             world_class="R",
             tier=self.tier,
-            params={
-                "action_tables": [list(t) for t in self._spec.action_tables],
-                "act_alphabet_size": self._spec.act_alphabet_size,
-                "act_dim": self._spec.act_dim,
-                "chain_len": self._spec.params.chain_len,
-                "disembodied": self._spec.disembodied,
-                "horizon": self._spec.horizon,
-                "init_edges": [list(row) for row in self._spec.init_edges],
-                "init_focus": self._spec.init_focus,
-                "init_phase": self._spec.init_phase,
-                "init_query_rel": self._spec.init_query_rel,
-                "init_roles": list(self._spec.init_roles),
-                "init_types": list(self._spec.init_types),
-                "lam": self._spec.lam,
-                "num_nodes": self._spec.params.num_nodes,
-                "num_regimes": self._spec.params.num_regimes,
-                "num_rels": self._spec.params.num_rels,
-                "num_roles": self._spec.params.num_roles,
-                "num_rules": self._spec.params.num_rules,
-                "num_types": self._spec.params.num_types,
-                "obs_alphabet_size": self._spec.obs_alphabet_size,
-                "obs_dim": self._spec.obs_dim,
-                "phase_mod": self._spec.params.phase_mod,
-                "rule_signature": list(self._spec.rule_signature),
-                "rules": [list(chain) for chain in self._spec.rules],
-                "shift_ticks": list(self._spec.shift_ticks),
-                "viability_window": self._spec.viability_window,
-            },
+            params=ast_params,
         )
 
     def reset(self) -> tuple[np.ndarray, np.ndarray]:
@@ -943,6 +970,9 @@ class RelationalRewriteFamily:
         disembodied: bool | None = None,
         window: int = 50,
         viability_window: int | None = None,
+        *,
+        shift_ticks_override: tuple[int, ...] | None = None,
+        revert_after_shifts: int | None = None,
     ) -> RelationalRewriteWorld:
         use_disembodied = self.disembodied if disembodied is None else bool(disembodied)
         return RelationalRewriteWorld(
@@ -953,4 +983,6 @@ class RelationalRewriteFamily:
             disembodied=use_disembodied,
             viability_window=viability_window,
             window=window,
+            shift_ticks_override=shift_ticks_override,
+            revert_after_shifts=revert_after_shifts,
         )

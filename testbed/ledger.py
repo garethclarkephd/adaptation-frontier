@@ -511,12 +511,14 @@ class ParetoFrontier:
         """Compute median-over-seeds 5D ParetoPoints per verified, non-disqualified agent."""
         grouped: dict[str, list[RunRecord]] = {}
         for rec in records:
-            if rec.disqualified:
+            if rec.disqualified or rec.disembodied:
                 continue
-            if (
-                provenance_by_agent is not None
-                and provenance_by_agent.get(rec.agent_id) == "unverified_external"
-            ):
+            prov = (
+                provenance_by_agent.get(rec.agent_id, rec.provenance)
+                if provenance_by_agent is not None
+                else rec.provenance
+            )
+            if prov == "unverified_external":
                 continue
             grouped.setdefault(rec.agent_id, []).append(rec)
 
@@ -565,6 +567,8 @@ class ParetoFrontier:
         """Compute primary 5D Pareto frontier separately for each world class."""
         by_class: dict[WorldClass, list[RunRecord]] = {}
         for rec in records:
+            if rec.disembodied:
+                continue
             by_class.setdefault(rec.world_class, []).append(rec)
         return {
             wc: cls.from_records(by_class[wc], provenance_by_agent=provenance_by_agent)
@@ -581,12 +585,14 @@ class ParetoFrontier:
         """Compute non-dominated frontier on (g_via, prior_bits, e_post_shift, peak_state_bits, array_flops)."""
         grouped: dict[str, list[RunRecord]] = {}
         for rec in records:
-            if rec.disqualified:
+            if rec.disqualified or rec.disembodied:
                 continue
-            if (
-                provenance_by_agent is not None
-                and provenance_by_agent.get(rec.agent_id) == "unverified_external"
-            ):
+            prov = (
+                provenance_by_agent.get(rec.agent_id, rec.provenance)
+                if provenance_by_agent is not None
+                else rec.provenance
+            )
+            if prov == "unverified_external":
                 continue
             grouped.setdefault(rec.agent_id, []).append(rec)
 
@@ -635,6 +641,8 @@ class ParetoFrontier:
         """Compute secondary 5D Pareto frontier separately for each world class."""
         by_class: dict[WorldClass, list[RunRecord]] = {}
         for rec in records:
+            if rec.disembodied:
+                continue
             by_class.setdefault(rec.world_class, []).append(rec)
         return {
             wc: cls.secondary_from_records(
@@ -689,6 +697,10 @@ class ResourceLedger:
         surprise_ratio: float | None = None,
         disqualified: bool = False,
         audit_failure_reason: str | None = None,
+        disembodied: bool = False,
+        provenance: ProvenanceTag = "verified_in_repo",
+        split: str = "unspecified",
+        probe_fault_type: str | None = None,
     ) -> RunRecord:
         return RunRecord(
             agent_id=prior.agent_id,
@@ -722,6 +734,10 @@ class ResourceLedger:
             recovered=experience.recovered,
             t_rec_censored=experience.t_rec_censored,
             e_post_shift_censored=experience.e_post_shift_censored,
+            disembodied=bool(disembodied),
+            provenance=provenance,
+            split=split,
+            probe_fault_type=probe_fault_type,
         )
 
     def add_record(
@@ -757,11 +773,16 @@ class ResourceLedger:
             r
             for r in records
             if not r.disqualified
-            and self._provenance.get(r.agent_id) != "unverified_external"
+            and self._provenance.get(r.agent_id, r.provenance) != "unverified_external"
         ]
-        by_class: dict[WorldClass, list[RunRecord]] = {}
+        by_class: dict[str, list[RunRecord]] = {}
         for rec in eligible:
-            by_class.setdefault(rec.world_class, []).append(rec)
+            summary_key = (
+                "R_disembodied"
+                if (rec.world_class == "R" and rec.disembodied)
+                else (f"{rec.world_class}_disembodied" if rec.disembodied else rec.world_class)
+            )
+            by_class.setdefault(summary_key, []).append(rec)
 
         out: dict[str, Any] = {}
         for wc in sorted(by_class.keys()):
@@ -781,64 +802,158 @@ class ResourceLedger:
             for rec in class_recs:
                 by_agent.setdefault(rec.agent_id, []).append(rec)
 
+            def _ci_or_none(
+                values: Sequence[float | int | None],
+                stream: SeedStream,
+            ) -> dict[str, float] | None:
+                clean = [
+                    float(v)
+                    for v in values
+                    if v is not None and math.isfinite(float(v))
+                ]
+                if not clean:
+                    return None
+                med, lo, hi = bootstrap_median_ci(
+                    clean,
+                    stream,
+                    n_resamples=bootstrap_resamples,
+                )
+                return {
+                    "ci_high": float(hi),
+                    "ci_low": float(lo),
+                    "median": float(med),
+                }
+
+            def _censored_ci_or_none(
+                raw_pairs: Sequence[tuple[float | int | None, bool]],
+                stream: SeedStream,
+            ) -> dict[str, Any] | None:
+                pairs = [
+                    (float(v), bool(c))
+                    for v, c in raw_pairs
+                    if v is not None and math.isfinite(float(v))
+                ]
+                if not pairs:
+                    return None
+                vals = [v for v, _ in pairs]
+                med, lo, hi = bootstrap_median_ci(
+                    vals,
+                    stream,
+                    n_resamples=bootstrap_resamples,
+                )
+                _med_c, med_censored = _censored_median(pairs)
+                censored_count = sum(1 for _, c in pairs if c)
+                return {
+                    "any_censored": bool(censored_count > 0),
+                    "censored_count": int(censored_count),
+                    "ci_high": float(hi),
+                    "ci_low": float(lo),
+                    "median": float(med),
+                    "median_censored": bool(med_censored),
+                }
+
+            def _summarize_group(
+                recs: Sequence[RunRecord],
+                group_stream: SeedStream,
+                *,
+                include_tiers: bool,
+            ) -> dict[str, Any]:
+                converged_recs = [r for r in recs if r.converged]
+                slope: float | None = (
+                    float(
+                        compute_log2_lg_slope(
+                            [r.lg_bits for r in recs],
+                            [r.g_via for r in recs],
+                        )
+                    )
+                    if len(recs) >= 2
+                    else None
+                )
+                entry: dict[str, Any] = {
+                    "array_flops": _ci_or_none(
+                        [r.array_flops for r in recs],
+                        group_stream.child("array_flops"),
+                    ),
+                    "converged_count": len(converged_recs),
+                    "d_b": _ci_or_none(
+                        [r.d_b for r in recs],
+                        group_stream.child("d_b"),
+                    ),
+                    "e_post_shift": _censored_ci_or_none(
+                        [(r.e_post_shift, r.e_post_shift_censored) for r in recs],
+                        group_stream.child("e_post_shift"),
+                    ),
+                    "e_raw": _ci_or_none(
+                        [r.e_raw for r in converged_recs],
+                        group_stream.child("e_raw"),
+                    ),
+                    "e_zstd": _ci_or_none(
+                        [r.e_zstd for r in converged_recs],
+                        group_stream.child("e_zstd"),
+                    ),
+                    "g_ood_ret": _ci_or_none(
+                        [r.g_ood_ret for r in recs],
+                        group_stream.child("g_ood_ret"),
+                    ),
+                    "g_via": _ci_or_none(
+                        [r.g_via for r in recs],
+                        group_stream.child("g_via"),
+                    ),
+                    "log2_lg_slope": slope,
+                    "m_attr": _ci_or_none(
+                        [r.m_attr for r in recs],
+                        group_stream.child("m_attr"),
+                    ),
+                    "m_cal": _ci_or_none(
+                        [r.m_cal for r in recs],
+                        group_stream.child("m_cal"),
+                    ),
+                    "m_throttle": _ci_or_none(
+                        [r.m_throttle for r in recs],
+                        group_stream.child("m_throttle"),
+                    ),
+                    "peak_state_bits": _ci_or_none(
+                        [r.peak_state_bits for r in recs],
+                        group_stream.child("peak_state_bits"),
+                    ),
+                    "prior_bits": _ci_or_none(
+                        [r.prior_bits for r in recs],
+                        group_stream.child("prior_bits"),
+                    ),
+                    "py_ops": _ci_or_none(
+                        [r.py_ops for r in recs],
+                        group_stream.child("py_ops"),
+                    ),
+                    "record_count": len(recs),
+                    "t_rec": _censored_ci_or_none(
+                        [(r.t_rec, r.t_rec_censored) for r in recs],
+                        group_stream.child("t_rec"),
+                    ),
+                    "total_count": len(recs),
+                    "train_bits": float(statistics.median(r.train_bits for r in recs)),
+                    "train_flops": float(statistics.median(r.train_flops for r in recs)),
+                }
+                if include_tiers:
+                    entry["tiers"] = sorted({r.tier for r in recs})
+                return entry
+
             agents_summary: dict[str, Any] = {}
             for aid in sorted(by_agent.keys()):
                 a_recs = by_agent[aid]
-                g_med, g_lo, g_hi = bootstrap_median_ci(
-                    [r.g_via for r in a_recs],
-                    seed_stream.child("ci", wc, aid, "g_via"),
-                    n_resamples=bootstrap_resamples,
-                )
-                d_med, d_lo, d_hi = bootstrap_median_ci(
-                    [r.d_b for r in a_recs],
-                    seed_stream.child("ci", wc, aid, "d_b"),
-                    n_resamples=bootstrap_resamples,
-                )
-                f_med, f_lo, f_hi = bootstrap_median_ci(
-                    [float(r.array_flops) for r in a_recs],
-                    seed_stream.child("ci", wc, aid, "array_flops"),
-                    n_resamples=bootstrap_resamples,
-                )
-                p_med, p_lo, p_hi = bootstrap_median_ci(
-                    [float(r.py_ops) for r in a_recs],
-                    seed_stream.child("ci", wc, aid, "py_ops"),
-                    n_resamples=bootstrap_resamples,
-                )
-                agent_slope: float | None = (
-                    float(
-                        compute_log2_lg_slope(
-                            [r.lg_bits for r in a_recs],
-                            [r.g_via for r in a_recs],
-                        )
+                a_stream = seed_stream.child("ci", wc, aid)
+                a_entry = _summarize_group(a_recs, a_stream, include_tiers=True)
+                by_tier_recs: dict[str, list[RunRecord]] = {}
+                for rec in a_recs:
+                    by_tier_recs.setdefault(rec.tier, []).append(rec)
+                a_entry["by_tier"] = {
+                    tier: _summarize_group(
+                        by_tier_recs[tier],
+                        a_stream.child("tier", tier),
+                        include_tiers=False,
                     )
-                    if len(a_recs) >= 2
-                    else None
-                )
-                agents_summary[aid] = {
-                    "array_flops": {
-                        "ci_high": float(f_hi),
-                        "ci_low": float(f_lo),
-                        "median": float(f_med),
-                    },
-                    "d_b": {
-                        "ci_high": float(d_hi),
-                        "ci_low": float(d_lo),
-                        "median": float(d_med),
-                    },
-                    "g_via": {
-                        "ci_high": float(g_hi),
-                        "ci_low": float(g_lo),
-                        "median": float(g_med),
-                    },
-                    "log2_lg_slope": agent_slope,
-                    "py_ops": {
-                        "ci_high": float(p_hi),
-                        "ci_low": float(p_lo),
-                        "median": float(p_med),
-                    },
-                    "record_count": len(a_recs),
-                    "tiers": sorted({r.tier for r in a_recs}),
+                    for tier in sorted(by_tier_recs.keys())
                 }
+                agents_summary[aid] = a_entry
 
             out[wc] = {
                 "agents": agents_summary,
