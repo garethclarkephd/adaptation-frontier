@@ -244,7 +244,7 @@ def _run_sweep(
 def _render_markdown(data: dict[str, Any]) -> str:
     lines: list[str] = [
         "---",
-        "project: general-intelligence",
+        "project: adaptation-frontier",
         "spec: docs/specs/2026-12-06-universal-intelligence-test-design.md",
         "---",
         "",

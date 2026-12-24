@@ -1,5 +1,5 @@
 ---
-project: general-intelligence
+project: adaptation-frontier
 spec: docs/specs/2026-12-06-universal-intelligence-test-design.md
 ---
 
@@ -23,6 +23,11 @@ failed on byte-identical replay determinism (`C1`), `AR-8` surprise matching (`B
 decisions settled: `A1` bills `torch.autograd` and high-level `linalg` solvers inside $S_0$ ($P$ computed over
 canonical ASTs and weights); `A3` requires primary `H1a` through `H5` claims to pass in masked-viability mode with
 standard interoceptive mode retained as a secondary diagnostic.
+
+> *Note:* The working implementation plan referenced below (`docs/plans/2026-12-06-subsystem-2-testbed.md`) was
+> intentionally excluded from the public repository. All resolved design constraints are captured in
+> `docs/specs/2026-12-06-universal-intelligence-test-design.md`,
+> `docs/audits/2026-12-06-anti-circularity-audit.md`, and `testbed/`.
 
 ## Blocker Findings
 

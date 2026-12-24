@@ -1,5 +1,5 @@
 ---
-project: general-intelligence
+project: adaptation-frontier
 spec: docs/specs/2026-12-06-universal-intelligence-test-design.md
 ---
 
