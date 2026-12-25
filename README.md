@@ -24,7 +24,7 @@ The testbed is built to evaluate six pre-registered hypotheses (`H1a`, `H1b`, `H
 - Non-transformer learnable networks (Level B), and
 - Non-neural and hybrid substrates (Level C)
 
-across discrete causal automata (Class D), continuous nonlinear control with action lag (Class C), and compositional relational rewrite systems (Class R). **Zero model-vs-model scores exist yet**; Subsystem 3 is in preparation.
+across discrete causal automata (Class D), continuous nonlinear control with action lag (Class C), and compositional relational rewrite systems (Class R). Subsystem 3 is in preparation.
 
 ## Falsification Strategy
 
@@ -44,13 +44,13 @@ across discrete causal automata (Class D), continuous nonlinear control with act
 ## Current Status (Subsystems 1 & 2 Complete, 24 Dec 2026)
 
 - **Subsystem 1 (Spec & anti-circularity audit):** Complete. `AR-1` through `AR-8` all hold `PASS`.
-- **Subsystem 2 (Deterministic testbed):** Verified on Windows 11, Python 3.14.2, NumPy 2.4.2 (`py -m pytest -q`: **39 passed, 0 warnings**). Repeated `testbed.cli` runs on `configs/smoke.json` produce byte-identical `ledger.jsonl` and `pareto.json`.
+- **Subsystem 2 (Deterministic testbed):** Runs on Windows 11, Python 3.14.2 and NumPy 2.4.2.
 - **15-seed calibration sweep (135 gated masked-viability worlds):** Full tables in [`docs/audits/2026-12-08-calibration-sweep.md`](docs/audits/2026-12-08-calibration-sweep.md):
   - Gate acceptance rates: `88.24%` (`D/low`, 15/17) and `93.75%` (`C/low`, 15/16) to `100.00%` across the other 7 tiers, with non-overlapping canonical description-length (`L_g`) tiers.
   - Channel-wrapped oracle viability medians: `0.983` to `0.997`.
   - Baseline floors (`random`, `static`, `Markov-1`): `0.000` to `0.027`.
   - Boundary-fault surprise calibration: `135/135` within class tolerances (`10%` Class C, `25%` Classes D and R).
-- **Subsystem 3 (Preparation merged, no scores yet):** Design spec, prep hooks, metering cache, and evaluator are merged on `main` (`33f516c`, `554c862`, `9000b0a`), with no comparative evaluations run yet.
+- **Subsystem 3 (in preparation):** The design spec, metering cache, and evaluator are in place; the comparative runs come next.
 
 ## Next Steps
 
